@@ -19,6 +19,7 @@ from . import i18n_extract as I18N
 from . import import_graph as IG
 from . import jira as JIRA
 from . import product as P
+from . import profile as PROF
 from . import tree_diff as TD
 from . import units as U
 from .common import load_json, log, read_text, save_json, save_text
@@ -27,7 +28,9 @@ from .layout import Dataset
 
 def component_versions(ds: Dataset) -> List[Dict[str, str]]:
     v = ds.versions
-    return [{"variable": P.UI_VERSION_VARIABLE, "component": P.UI_COMPONENT, "old": v["ui_old"], "new": v["ui_new"]}]
+    pr = ds.profile
+    return [{"variable": pr["ui_version_label"], "regex": pr["ui_version_regex"], "component": pr["ui_component"],
+             "old": v["ui_old"], "new": v["ui_new"]}]
 
 
 def step_collect(ds: Dataset) -> None:
@@ -36,7 +39,7 @@ def step_collect(ds: Dataset) -> None:
     lower, upper = ds.versions["ui_old"], ds.versions["ui_new"]
 
     log("1/5 ченджлог")
-    cl = CL.collect(new / P.APP_CHANGELOG, lower, upper)
+    cl = CL.collect(new / PROF.app_changelog(ds.profile), lower, upper)
     cl["source"] = ds.rel(cl["source"])
     save_json(data / "01_changelog.json", cl)
 
@@ -153,12 +156,12 @@ def step_classify(ds: Dataset) -> None:
         hits: Dict[str, List[Dict[str, Any]]] = {}
         for lang in ds.langs:
             root = DOCS.docs_root(base, lang)
-            rx = re.compile(re.escape(cv["variable"]) + r"\s*=\s*([\w.\-]+)")
+            rx = re.compile(cv["regex"])                     # две группы: что перед версией и сама версия
             for p in sorted(root.rglob("*.md")):
                 for i, line in enumerate((read_text(p) or "").splitlines(), 1):
                     m = rx.search(line)
                     if m:
-                        cur = m.group(1)
+                        cur = m.group(2)
                         hits.setdefault(lang, []).append({
                             "file": str(p.relative_to(root)), "line": i, "text": line.strip(), "current": cur,
                             "note": "ок, заменить на новое" if cur == cv["old"] else f"в базе {cur}, ожидалось {cv['old']} — расхождение языков"})

@@ -28,7 +28,7 @@ DIGEST_LINES_PER_FILE = 60
 DIGEST_LINES_TOTAL = 500
 DIGEST_ORDER = {"source": 0, "i18n": 1, "style": 3}
 DIGEST_SKIP = ("test", "build", "ci", "mocks", "changelog", "docs_internal", "types", "assets")
-LANG_SETTINGS = ("apps/point/package.json", "apps/point/src/app/translations/i18n.ts")
+LANG_SETTINGS = ("package.json", "src/app/translations/i18n.ts")       # от папки приложения продукта
 
 
 def agent_cmd(cmd: Optional[str]) -> List[str]:
@@ -131,7 +131,7 @@ def build_digest(ds, u: Dict[str, Any]) -> str:
     stale = bool(u.get("_stale"))
     L = ["# Изменения файлов, связанных с устаревшими названиями" if stale else f"# Изменения кода по задаче {u['id']}", "",
          "Только измененные строки: `+` добавлено, `-` удалено."
-         + ("" if stale else " У каждого файла указано, использует ли его приложение POINT 2 (по связям между файлами кода)."), ""]
+         + ("" if stale else f" У каждого файла указано, использует ли его приложение {ds.profile['short']} (по связям между файлами кода)."), ""]
     total, shown = 0, 0
     other = ds.rules["product"]["other_product_file_markers"]
     for f in rel:
@@ -145,7 +145,7 @@ def build_digest(ds, u: Dict[str, Any]) -> str:
         elif any(m in f["path"] for m in other):
             note = ", файл другого продукта"
         else:
-            note = ", используется приложением POINT 2" if f["reachable_from_app"] else ", приложение POINT 2 этот файл не использует"
+            note = f", используется приложением {ds.profile['short']}" if f["reachable_from_app"] else f", приложение {ds.profile['short']} этот файл не использует"
         link = link_kind(f)[1]
         note += f", связь с задачей: {link}" if link and not stale else ""
         L += [f"## {f['path']} [{f['category']}, {f['status']}{note}]", "", "```diff", *cut, "```"]
@@ -161,11 +161,12 @@ def build_digest(ds, u: Dict[str, Any]) -> str:
     return "\n".join(L)
 
 
-APP_LOCALE_FILES = ("apps/point/package.json", "apps/point/.env", "apps/point/.env.production")
+APP_LOCALE_FILES = ("package.json", ".env", ".env.production")       # от папки приложения продукта
 
 
-def app_locales(root: Path) -> List[str]:
+def app_locales(root: Path, app_dir: str = "apps/point") -> List[str]:
     """Языки, включенные в настройках приложения: vlabs.locales в package.json, иначе VITE_LOCALES в .env."""
+    root = root / app_dir
     pkg = root / APP_LOCALE_FILES[0]
     if pkg.is_file():
         try:
@@ -183,7 +184,8 @@ def app_locales(root: Path) -> List[str]:
 
 def app_locales_text(ds) -> str:
     """Факт для задачи о языках: какие языки включены в прошлой и новой версии (код сравнил настройки сам)."""
-    old, new = app_locales(ds.slot(P.SLOT_CODE_OLD)), app_locales(ds.slot(P.SLOT_CODE_NEW))
+    app = ds.profile["app_dir"]
+    old, new = app_locales(ds.slot(P.SLOT_CODE_OLD), app), app_locales(ds.slot(P.SLOT_CODE_NEW), app)
     if not old and not new:
         return ""
     added, removed = [x for x in new if x not in old], [x for x in old if x not in new]
@@ -208,7 +210,8 @@ def unit_sources(ds, u: Dict[str, Any]) -> Dict[str, Path]:
         if f.get("relevant") and f.get("patch"):
             out[f"{base}/patches/{Path(f['patch']).name}"] = ds.data_dir / "code" / f["patch"]
     if _mentions_languages(u):                       # набор языков задается в настройках приложения
-        for p in LANG_SETTINGS:
+        for name in LANG_SETTINGS:
+            p = f"{ds.profile['app_dir']}/{name}"
             if (ds.slot(P.SLOT_CODE_NEW) / p).is_file():
                 out[f"{base}/code/{p}"] = ds.slot(P.SLOT_CODE_NEW) / p
     return out
@@ -294,8 +297,8 @@ def _unit_context(ds, u: Dict[str, Any], conf: Dict[str, Any]) -> str:
         L += ["", f"Задача в Jira: {u['jira'].get('summary') or ''}", "", (u["jira"].get("description") or "")[:1500]]
     src_files = [f for f in u["files"] if f.get("relevant") and f["category"] == "source"]
     used = sum(1 for f in src_files if f["reachable_from_app"])
-    L += ["", f"Файлов кода у значимых записей: {len(src_files)}, из них приложение POINT 2 использует: {used}. Это установлено "
-              "по связям между файлами: если хотя бы один файл используется, изменение доходит до POINT 2."]
+    L += ["", f"Файлов кода у значимых записей: {len(src_files)}, из них приложение {ds.profile['short']} использует: {used}. Это установлено "
+              f"по связям между файлами: если хотя бы один файл используется, изменение доходит до {ds.profile['short']}."]
     outline = _outline(ds, u)
     return "\n".join(L + _sources_block(ds, u) + (["", "Заголовки страниц:", ""] + outline if outline else []))
 
@@ -391,7 +394,7 @@ def _release_notes_context(ds, units: Dict[str, Any], decisions: Dict[str, str])
     prev = f"docs/MD_rus/docs/{P.RELEASE_NOTES_DIR}/{v['previous_release_notes_file']}"
     L = ["## Задачи для release notes", "",
          f"Образец стиля: `{prev}` и тот же файл в `docs/MD_eng/`.", "",
-         "Разделы для поля `section` (слово в слово):", ""] + [f"- {x}" for x in DRAFT.section_choices(index_of(ds))] + [""]
+         "Разделы для поля `section` (слово в слово):", ""] + [f"- {x}" for x in DRAFT.section_choices(index_of(ds), ds.profile["guide_dirs"])] + [""]
     for uid, d in decisions.items():
         if d not in ("doc", "rn", "langs", "agent"):
             continue

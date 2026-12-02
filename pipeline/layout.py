@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from . import product as P
+from . import profile as PROF
 from . import releases as R
 import shutil
 import tarfile
@@ -65,12 +66,18 @@ def unpack_archives(d: Path) -> List[str]:
     return done
 
 
+def is_code_root(d: Path) -> bool:
+    """Папка с кодом фронтенда: в ней apps/<приложение>/package.json (монорепозиторий lerna)."""
+    apps = d / "apps"
+    return apps.is_dir() and any((x / "package.json").is_file() for x in apps.iterdir() if x.is_dir())
+
+
 def find_roots(d: Path) -> Dict[str, List[Path]]:
     """Ищет в наборе данных папки с кодом и документацией на глубину до SCAN_DEPTH."""
     found: Dict[str, List[Path]] = {"code": [], "docs": []}
 
     def walk(cur: Path, depth: int) -> None:
-        if (cur / P.CODE_MARKER).is_file():
+        if is_code_root(cur):
             found["code"].append(cur)
             return
         if (cur / P.DOCS_MARKER).is_dir():
@@ -103,9 +110,14 @@ class Dataset:
         self.unpacked = unpack_archives(self.dir)
         ov = self.dir / P.DATASET_FILE
         self.overrides: Dict[str, Any] = load_json(ov) if ov.is_file() else {}
-        self.rules: Dict[str, Any] = load_json(self.base / P.RULES_FILE)
+        try:
+            self.profile: Dict[str, Any] = PROF.choose(self.base, self.overrides, find_roots(self.dir)["docs"])
+        except PROF.ProfileError as e:
+            raise DatasetError(str(e))
+        self.rules: Dict[str, Any] = PROF.apply(load_json(self.base / P.RULES_FILE), self.profile)
         dm = self.overrides.get("doc_map")
-        self.doc_map: Dict[str, Any] = load_json(self.dir / dm if dm else self.base / P.DOC_MAP_FILE)
+        dm_path = self.dir / dm if dm else self.base / self.profile["doc_map"]
+        self.doc_map: Dict[str, Any] = load_json(dm_path) if dm_path.is_file() else {"map": []}
         self.knowledge_path = self.base / P.RELEASES_FILE
         self.langs: List[str] = list(P.DOC_LANGS)
         self._release_arg = release
@@ -122,7 +134,7 @@ class Dataset:
             raise DatasetError(f"нет папки {inbox}")
         has_archives = any(p.is_file() and p.name.lower().endswith(P.ARCHIVE_SUFFIXES) for p in inbox.iterdir())
         subs = [p for p in sorted(inbox.iterdir()) if p.is_dir() and not p.name.startswith((".", "_"))]
-        direct = has_archives or any((s / P.CODE_MARKER).is_file() or (s / P.DOCS_MARKER).is_dir() for s in subs)
+        direct = has_archives or any(is_code_root(s) or (s / P.DOCS_MARKER).is_dir() for s in subs)
         if direct:
             return inbox
         if len(subs) == 1:
@@ -134,7 +146,7 @@ class Dataset:
     def _assign_roles(self) -> Dict[str, Optional[Path]]:
         """Что из найденного старое, а что новое, решают версии внутри данных, а не имена папок."""
         found = find_roots(self.dir)
-        codes = sorted(((semver_key(R.ui_version_of(c) or "0"), c) for c in found["code"]), key=lambda x: x[0])
+        codes = sorted(((semver_key(R.ui_version_of(c, self.profile) or "0"), c) for c in found["code"]), key=lambda x: x[0])
         docs = []
         for dd in found["docs"]:
             hist = R.docs_releases(dd)
@@ -148,7 +160,7 @@ class Dataset:
             raise DatasetError(
                 f"в наборе данных {self.dir.name} нужно ровно два варианта кода фронтенда разных версий "
                 f"(предыдущий релиз и новый), найдено {len(codes)}: {names(codes) or 'ничего'}. "
-                f"Код узнается по файлу {P.CODE_MARKER}")
+                "Код узнается по папке apps/<приложение>/package.json")
         if len(docs) not in (1, 2) or (len(docs) == 2 and docs[0][0] == docs[1][0]):
             raise DatasetError(
                 f"в наборе данных {self.dir.name} нужна документация предыдущего релиза и, по желанию, нового "
@@ -240,18 +252,19 @@ class Dataset:
 
     def _detect_versions(self) -> Dict[str, Any]:
         notes: List[str] = []
-        ui_old = R.ui_version_of(self.slot(P.SLOT_CODE_OLD))
-        ui_new = R.ui_version_of(self.slot(P.SLOT_CODE_NEW))
+        ui_old = R.ui_version_of(self.slot(P.SLOT_CODE_OLD), self.profile)
+        ui_new = R.ui_version_of(self.slot(P.SLOT_CODE_NEW), self.profile)
+        comp = self.profile["ui_component"]
         if not ui_old or not ui_new:
-            raise DatasetError(f"не удалось определить версию интерфейса: нет {P.APP_PACKAGE_JSON} в папках с кодом")
+            raise DatasetError(f"не удалось определить версию интерфейса: нет {PROF.app_package_json(self.profile)} в папках с кодом")
 
         hist = R.docs_releases(self.slot(P.SLOT_DOCS_OLD))
         base = hist[0] if hist else None
         docs_base = base["version"] if base else None
         if base is None:
             notes.append("в документации предыдущего релиза не найден файл release notes с заголовком '# [x.y.z]'")
-        elif base["components"].get(P.UI_COMPONENT) not in (None, ui_old):
-            notes.append(f"в release notes {docs_base} указан {P.UI_COMPONENT} {base['components'][P.UI_COMPONENT]}, "
+        elif base["components"].get(comp) not in (None, ui_old):
+            notes.append(f"в release notes {docs_base} указан {comp} {base['components'][comp]}, "
                          f"а в папке {P.SLOT_CODE_OLD} лежит код {ui_old}: проверьте, что код и дока от одного релиза")
 
         kn = R.load_knowledge(self.knowledge_path)
@@ -259,14 +272,14 @@ class Dataset:
         if self.has(P.SLOT_DOCS_REFERENCE):
             rh = R.docs_releases(self.slot(P.SLOT_DOCS_REFERENCE))
             ref = rh[0] if rh and (not docs_base or rh[0]["version"] != docs_base) else None
-        known = R.find_by_ui(kn, ui_new)
+        known = R.find_by_ui(kn, ui_new, self.profile["name"])
 
         if self._release_arg:
             release, source = self._release_arg, "параметр --release"
         elif self.overrides.get("release"):
             release, source = self.overrides["release"], f"файл {P.DATASET_FILE} в наборе данных"
         elif known:
-            release, source = known["release"], f"база знаний: {P.UI_COMPONENT} {ui_new} = релиз {known['release']}"
+            release, source = known["release"], f"база знаний: {comp} {ui_new} = релиз {known['release']}"
         elif ref:
             release, source = ref["version"], "release notes в документации техписа"
         elif docs_base:
@@ -276,9 +289,9 @@ class Dataset:
         else:
             raise DatasetError("не удалось определить версию нового релиза: укажите --release <версия>")
 
-        rec = R.find_release(kn, release) or {}
+        rec = R.find_release(kn, release, self.profile["name"]) or {}
         if rec.get("ui") not in (None, ui_new):
-            notes.append(f"в базе знаний релиз {release} записан с {P.UI_COMPONENT} {rec['ui']}, а в папке {P.SLOT_CODE_NEW} "
+            notes.append(f"в базе знаний релиз {release} записан с {comp} {rec['ui']}, а в папке {P.SLOT_CODE_NEW} "
                          f"лежит код {ui_new}: запись базы знаний не использована, проверьте версию релиза")
             rec = {}
         date = self.overrides.get("release_date") or rec.get("date") or (ref["date"] if ref and ref["version"] == release else None)

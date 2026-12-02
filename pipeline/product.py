@@ -26,7 +26,6 @@ SLOT_MARKERS = {
     SLOT_DOCS_OLD: "docs/src", SLOT_DOCS_REFERENCE: "docs/src",
 }
 
-CODE_MARKER = "apps/point/package.json"     # признак папки с кодом фронтенда
 DOCS_MARKER = "docs/src"                    # признак папки с документацией
 UNPACKED_DIR = "_unpacked"                  # сюда распаковываются архивы из набора данных
 ARCHIVE_SUFFIXES = (".zip", ".tar.gz", ".tgz", ".tar.bz2", ".tar")
@@ -36,15 +35,11 @@ SCAN_DEPTH = 3
 # необязательный файл с переопределениями внутри набора данных
 DATASET_FILE = "dataset.json"
 
-# ---- код фронтенда
-APP_PACKAGE_JSON = "apps/point/package.json"   # отсюда берется версия интерфейса
-APP_CHANGELOG = "apps/point/CHANGELOG.md"
+# ---- продукт: папка приложения, версия интерфейса, метки - в профиле knowledge/products/<продукт>.json (pipeline/profile.py)
 
 # ---- документация
 DOC_LANGS = ["rus", "eng"]
 RELEASE_NOTES_DIR = "release-notes"
-UI_COMPONENT = "point-ui"                 # строка в таблице версий компонентов в release notes
-UI_VERSION_VARIABLE = "SECURE_CLIENT_VER"  # переменная с версией интерфейса в руководстве администратора
 
 RN_TITLES = {
     "rus": {"new": "Новые возможности", "changes": "Изменения", "fixes": "Исправленные ошибки", "general": "Общее"},

@@ -1,5 +1,5 @@
 {
-  "_about": "База знаний о релизах: какой версии продукта какая версия интерфейса (point-ui) соответствует. Пополняется командами 'python3 -m pipeline learn' и 'collect --release <версия>'. Поля: release, ui, date, components.",
+  "_about": "База знаний о релизах: какой версии продукта какая версия интерфейса (point-ui) соответствует. Пополняется командами 'python3 -m pipeline learn' и 'collect --release <версия>'. Поля: release, ui, date, components, product (если не указан - point2).",
   "releases": [
     {
       "release": "2.3.0",
@@ -237,6 +237,18 @@
     {
       "release": "1.0.0",
       "date": "18.12.2023"
+    },
+    {
+      "release": "3.1.0",
+      "ui": "2.11.1",
+      "date": "23.10.2026",
+      "product": "point3"
+    },
+    {
+      "release": "3.0.0",
+      "ui": "2.7.3",
+      "date": "01.09.2026",
+      "product": "point3"
     }
   ]
 }

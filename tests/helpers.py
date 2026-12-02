@@ -7,6 +7,7 @@ from pipeline import changelog as CL
 from pipeline import i18n_extract as I18N
 from pipeline import import_graph as IG
 from pipeline import product as P
+from pipeline import profile as PROF
 from pipeline import tree_diff as TD
 from pipeline import units as U
 from pipeline.common import load_json
@@ -14,7 +15,7 @@ from pipeline.common import load_json
 ROOT = Path(__file__).resolve().parent.parent
 DEMO = ROOT / "tests" / "data" / "demo"
 OLD, NEW = DEMO / P.SLOT_CODE_OLD, DEMO / P.SLOT_CODE_NEW
-RULES = load_json(ROOT / P.RULES_FILE)
+RULES = PROF.rules_for(ROOT)                       # общие правила с профилем POINT 2
 DOC_MAP = load_json(DEMO / "doc_map.json")
 UI_OLD, UI_NEW = "0.8.0", "0.10.0"
 
@@ -29,7 +30,7 @@ def entry(text, tags=(), type_="change", task="GUI-1", eid="1.0.0#1"):
 
 
 def demo_units():
-    cl = CL.collect(NEW / P.APP_CHANGELOG, UI_OLD, UI_NEW)
+    cl = CL.collect(NEW / "apps/point/CHANGELOG.md", UI_OLD, UI_NEW)
     code = TD.diff_trees(OLD, NEW, RULES, None)
     entry_dirs = RULES["attribution"]["entry_dirs"]
     reach = set(IG.reachable_from(OLD, entry_dirs)["files"]) | set(IG.reachable_from(NEW, entry_dirs)["files"])
