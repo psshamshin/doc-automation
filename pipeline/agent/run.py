@@ -73,7 +73,8 @@ def refresh_workspace(ds, recs: List[Dict[str, Any]], prompts: Dict[str, str], u
     todo = "\n".join(f"{n}. `tasks/{r['id']}.md`" for n, r in enumerate([r for r in recs if r["status"] == "prepared"], 1)) \
         or "Заданий, ждущих ответа, нет."
     save_text(w / "AGENTS.md", (read_text(PROMPTS / "workspace_agents.md") or "")
-              .replace("{{RELEASE}}", ds.versions["release"]).replace("{{TASKS}}", todo))
+              .replace("{{RELEASE}}", ds.versions["release"]).replace("{{PRODUCT_TITLE}}", ds.profile["title"])
+              .replace("{{PRODUCT}}", ds.profile["short"]).replace("{{TASKS}}", todo))
 
 
 def run_cmd(ds, rec: Dict[str, Any], prompt: str, cmd: List[str], timeout: int) -> Optional[str]:

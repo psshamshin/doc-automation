@@ -7,6 +7,7 @@ import unittest
 from pathlib import Path
 
 from pipeline import product as P
+from pipeline import profile as PROF
 from pipeline import releases as R
 from pipeline.layout import Dataset, DatasetError
 from tests.helpers import DEMO, NEW, OLD, ROOT
@@ -17,6 +18,7 @@ def project(tmp: Path, releases=None, slots=None) -> Path:
     (tmp / P.KNOWLEDGE_DIR).mkdir(parents=True)
     shutil.copy(ROOT / P.RULES_FILE, tmp / P.RULES_FILE)
     shutil.copy(ROOT / P.DOC_MAP_FILE, tmp / P.DOC_MAP_FILE)
+    shutil.copytree(ROOT / PROF.PRODUCTS_DIR, tmp / PROF.PRODUCTS_DIR)
     (tmp / P.RELEASES_FILE).write_text(json.dumps({"releases": releases or []}), encoding="utf-8")
     dst = tmp / P.INPUT_DIR / "demo"
     for s in slots or [P.SLOT_CODE_OLD, P.SLOT_CODE_NEW, P.SLOT_DOCS_OLD, P.SLOT_DOCS_REFERENCE]:
@@ -28,8 +30,8 @@ def project(tmp: Path, releases=None, slots=None) -> Path:
 
 class ReadVersionsTest(unittest.TestCase):
     def test_ui_version_from_package_json(self):
-        self.assertEqual(R.ui_version_of(OLD), "0.8.0")
-        self.assertEqual(R.ui_version_of(NEW), "0.10.0")
+        self.assertEqual(R.ui_version_of(OLD, PROF.load_all(ROOT)["point2"]), "0.8.0")
+        self.assertEqual(R.ui_version_of(NEW, PROF.load_all(ROOT)["point2"]), "0.10.0")
 
     def test_release_notes_header_and_table(self):
         info = R.parse_release_notes("# [2.2.0] 14.09.2026 {-}\n\n| **Сервис** | **Версия** |\n| --- | --- |\n| point-ui | 2.9.4 |\n")
@@ -88,7 +90,7 @@ class DatasetTest(unittest.TestCase):
 
     def test_code_and_docs_from_different_releases(self):
         root = project(self.tmp)
-        pj = root / P.INPUT_DIR / "demo" / P.SLOT_CODE_OLD / P.APP_PACKAGE_JSON
+        pj = root / P.INPUT_DIR / "demo" / P.SLOT_CODE_OLD / "apps/point/package.json"
         pj.write_text('{"name": "@demoapps/point", "version": "0.7.0"}', encoding="utf-8")
         notes = Dataset("demo", project_root=root).versions["notes"]
         self.assertTrue(any("от одного релиза" in n for n in notes))

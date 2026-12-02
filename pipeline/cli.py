@@ -69,7 +69,7 @@ def cmd_check(ds: Dataset, args) -> None:
 def cmd_collect(ds: Dataset, args) -> None:
     if args.release:
         v = ds.versions
-        for c in R.remember(ds.knowledge_path, [{"release": v["release"], "ui": v["ui_new"], "date": v["release_date"]}]):
+        for c in R.remember(ds.knowledge_path, [{"release": v["release"], "ui": v["ui_new"], "date": v["release_date"]}], ds.profile["name"]):
             log(f"база знаний: {c}")
     if args.force:                           # результат пересоздается: прошлая работа агента к нему уже не относится
         for d in (ds.agent_dir, AG.workspace(ds)):
@@ -155,6 +155,7 @@ def cmd_compare(ds: Dataset, args) -> None:
 def cmd_versions(ds: Dataset, args) -> None:
     v = ds.versions
     print(f"набор данных:                    {ds.name}")
+    print(f"продукт:                         {ds.profile['title']} (knowledge/products/{ds.profile['name']}.json)")
     for slot in (P.SLOT_CODE_OLD, P.SLOT_CODE_NEW, P.SLOT_DOCS_OLD, P.SLOT_DOCS_REFERENCE):
         if ds.has(slot):
             print(f"  {P.SLOTS[slot].split(',')[0]}: {ds.slot(slot).relative_to(ds.dir)}")
@@ -169,9 +170,9 @@ def cmd_versions(ds: Dataset, args) -> None:
 
 
 def cmd_learn(ds: Dataset, args) -> None:
-    entries = [{"release": r["version"], "ui": r["components"].get(P.UI_COMPONENT), "date": r["date"],
+    entries = [{"release": r["version"], "ui": r["components"].get(ds.profile["ui_component"]), "date": r["date"],
                 "components": r["components"]} for r in R.docs_releases(ds.slot(P.SLOT_DOCS_OLD))]
-    changed = R.remember(ds.knowledge_path, entries)
+    changed = R.remember(ds.knowledge_path, entries, ds.profile["name"])
     for c in changed:
         log(f"база знаний: {c}")
     log(f"база знаний: {ds.knowledge_path} ({'изменений: ' + str(len(changed)) if changed else 'без изменений'})")
@@ -181,7 +182,7 @@ COMMANDS = {"collect": cmd_collect, "check": cmd_check, "agent": cmd_agent, "com
 
 
 def main(argv: Optional[List[str]] = None) -> None:
-    ap = argparse.ArgumentParser(prog="python3 -m pipeline", description="Автоматизация документации LUNA POINT 2")
+    ap = argparse.ArgumentParser(prog="python3 -m pipeline", description="Автоматизация документации LUNA POINT (продукт выбирается по данным, профили в knowledge/products)")
     ap.add_argument("command", choices=list(COMMANDS))
     ap.add_argument("dataset", nargs="?", help="имя папки в input/ или путь к папке с данными; можно не указывать, если набор один")
     ap.add_argument("--out", help="куда писать результаты (по умолчанию output/<набор>)")

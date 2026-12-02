@@ -20,7 +20,7 @@ class ParseLineTest(unittest.TestCase):
 
 class RangeTest(unittest.TestCase):
     def setUp(self):
-        self.cl = CL.collect(NEW / P.APP_CHANGELOG, UI_OLD, UI_NEW)
+        self.cl = CL.collect(NEW / "apps/point/CHANGELOG.md", UI_OLD, UI_NEW)
 
     def test_bounds(self):
         # А2: строго выше нижней границы и не выше верхней

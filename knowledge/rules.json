@@ -107,10 +107,6 @@
     }
   ],
   "attribution": {
-    "app_dir": "apps/point",
-    "entry_dirs": [
-      "apps/point/src"
-    ],
     "package_dirs": [
       "monokit",
       "pages",
@@ -135,50 +131,6 @@
       "video analytics": "pages/video-analytics",
       "videoanalytics": "pages/video-analytics"
     }
-  },
-  "product": {
-    "jira_point_tag": "point",
-    "other_app_dirs": [
-      "apps/point3",
-      "apps/clementine",
-      "apps/luna"
-    ],
-    "other_product_file_markers": [
-      ".point3."
-    ],
-    "text_markers": {
-      "point3": {
-        "tags": [
-          "point3"
-        ],
-        "regex": [
-          "\\.point3\\b",
-          "\\bpoint\\s?3\\b",
-          "\\bпоинт\\s?3\\b"
-        ],
-        "unless_regex": [
-          "\\bpoint\\s+(и|and)\\s+point\\s?3",
-          "\\bpoint\\s?3\\s+(и|and)\\s+point\\b",
-          "point\\s?2"
-        ]
-      },
-      "clementine": {
-        "tags": [
-          "checks"
-        ],
-        "regex": [
-          "\\bclem",
-          "клементин"
-        ],
-        "unless_regex": []
-      }
-    },
-    "jira_other_tags": [
-      "point3",
-      "clementine",
-      "luna-ui",
-      "luna"
-    ]
   },
   "visibility": {
     "invisible_categories": [
@@ -316,7 +268,6 @@
       "ru",
       "en"
     ],
-    "app_translations_dir": "apps/point/src/app/translations",
     "doc_lang_of_locale": {
       "ru": "rus",
       "en": "eng"

@@ -11,15 +11,16 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from . import product as P
+from . import profile as PROF
 from .common import load_json, read_text, save_json, semver_key
 
 RN_HEADER_RE = re.compile(r"^#\s*\[(?P<ver>\d+(?:\.\d+){1,3})\]\s*(?P<date>\d{1,2}\.\d{1,2}\.\d{4})?", re.M)
 TABLE_ROW_RE = re.compile(r"^\|\s*([A-Za-z][\w\-]*)\s*\|\s*([\w.\-]+)\s*\|\s*$", re.M)
 
 
-def ui_version_of(code_root: Path) -> Optional[str]:
-    """Версия интерфейса: package.json приложения, иначе верхняя версия ченджлога, иначе имя папки."""
-    pj = code_root / P.APP_PACKAGE_JSON
+def ui_version_of(code_root: Path, profile: Dict[str, Any]) -> Optional[str]:
+    """Версия интерфейса: package.json приложения продукта, иначе верхняя версия ченджлога, иначе имя папки."""
+    pj = code_root / PROF.app_package_json(profile)
     if pj.is_file():
         try:
             v = load_json(pj).get("version")
@@ -27,7 +28,7 @@ def ui_version_of(code_root: Path) -> Optional[str]:
                 return str(v)
         except Exception:  # noqa: BLE001
             pass
-    text = read_text(code_root / P.APP_CHANGELOG) or ""
+    text = read_text(code_root / PROF.app_changelog(profile)) or ""
     m = re.search(r"^##\s*\[(\d+\.\d+\.\d+)\]", text, flags=re.M)
     if m:
         return m.group(1)
@@ -74,28 +75,35 @@ def load_knowledge(path: Path) -> Dict[str, Any]:
     return {"_about": "", "releases": []}
 
 
-def find_by_ui(knowledge: Dict[str, Any], ui_version: str) -> Optional[Dict[str, Any]]:
+def _of(r: Dict[str, Any], product: str) -> bool:
+    return r.get("product", "point2") == product        # записи без поля product - POINT 2 (база знаний велась только по нему)
+
+
+def find_by_ui(knowledge: Dict[str, Any], ui_version: str, product: str = "point2") -> Optional[Dict[str, Any]]:
     for r in knowledge.get("releases", []):
-        if r.get("ui") == ui_version:
+        if r.get("ui") == ui_version and _of(r, product):
             return r
     return None
 
 
-def find_release(knowledge: Dict[str, Any], version: str) -> Optional[Dict[str, Any]]:
+def find_release(knowledge: Dict[str, Any], version: str, product: str = "point2") -> Optional[Dict[str, Any]]:
     for r in knowledge.get("releases", []):
-        if r.get("release") == version:
+        if r.get("release") == version and _of(r, product):
             return r
     return None
 
 
-def remember(path: Path, entries: List[Dict[str, Any]]) -> List[str]:
+def remember(path: Path, entries: List[Dict[str, Any]], product: str = "point2") -> List[str]:
     """Добавляет в базу знаний релизы, которых там нет, и дополняет пустые поля. Возвращает, что изменилось."""
     kn = load_knowledge(path)
     changed = []
     for e in entries:
-        cur = find_release(kn, e["release"])
+        cur = find_release(kn, e["release"], product)
         if cur is None:
-            kn.setdefault("releases", []).append({k: v for k, v in e.items() if v not in (None, {}, [])})
+            rec = {k: v for k, v in e.items() if v not in (None, {}, [])}
+            if product != "point2":
+                rec["product"] = product
+            kn.setdefault("releases", []).append(rec)
             changed.append(f"добавлен релиз {e['release']}")
             continue
         for k, v in e.items():

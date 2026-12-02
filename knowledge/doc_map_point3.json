@@ -1,0 +1,306 @@
+{
+  "_about": "Карта «код -> раздел документации» для LUNA POINT 3 (правило Е1): code - фрагменты пути файла или тега записи, words - слова в тексте записи. Пути от docs/src/MD_<lang>/docs. Подсказки для агента.",
+  "map": [
+    {
+      "name": "navigation",
+      "code": [
+        "src/app/navigation",
+        "navbar"
+      ],
+      "words": [
+        "меню",
+        "навигац"
+      ],
+      "docs": [
+        "operator-manual/050_Work.md",
+        "admin-manual/050_Work.md"
+      ]
+    },
+    {
+      "name": "auth_theme",
+      "code": [
+        "pages/auth",
+        "useAppTheme",
+        "navbar-panel",
+        "ThemeButton"
+      ],
+      "words": [
+        "тема ",
+        "тему",
+        "выход из аккаунта",
+        "входе"
+      ],
+      "docs": [
+        "operator-manual/050_Work.md"
+      ]
+    },
+    {
+      "name": "locales",
+      "code": [
+        "src/app/translations"
+      ],
+      "words": [
+        "локал",
+        "язык"
+      ],
+      "docs": [
+        "operator-manual/050_Work.md",
+        "admin-manual/050_Work.md"
+      ]
+    },
+    {
+      "name": "search",
+      "code": [
+        "pages/search",
+        "/search/"
+      ],
+      "words": [
+        "поиск"
+      ],
+      "docs": [
+        "operator-manual/100_Search.md"
+      ]
+    },
+    {
+      "name": "events_archive",
+      "code": [
+        "event-list",
+        "events/filters",
+        "point/event-list-page"
+      ],
+      "words": [
+        "архив событий"
+      ],
+      "docs": [
+        "operator-manual/080_Archive.md"
+      ]
+    },
+    {
+      "name": "event_details",
+      "code": [
+        "event-details",
+        "event-media-viewer"
+      ],
+      "words": [
+        "детали события",
+        "деталей события"
+      ],
+      "docs": [
+        "operator-manual/081_Event_details.md"
+      ]
+    },
+    {
+      "name": "operator_panel",
+      "code": [
+        "event-top-match",
+        "workspace",
+        "operator"
+      ],
+      "words": [
+        "панел оператора",
+        "панели оператора"
+      ],
+      "docs": [
+        "operator-manual/070_Operator_panel.md"
+      ]
+    },
+    {
+      "name": "face_details",
+      "code": [
+        "face-details",
+        "face-page"
+      ],
+      "words": [
+        "деталями лица",
+        "странице лица"
+      ],
+      "docs": [
+        "operator-manual/082_Face_details.md"
+      ]
+    },
+    {
+      "name": "cards",
+      "code": [
+        "point-cards",
+        "card-page",
+        "person-card",
+        "create-card",
+        "/cards"
+      ],
+      "words": [
+        "картотек",
+        "карточк"
+      ],
+      "docs": [
+        "operator-manual/110_Card_index.md"
+      ]
+    },
+    {
+      "name": "lists",
+      "code": [
+        "list-details",
+        "list-list-page",
+        "attach-cards-to-list",
+        "/lists"
+      ],
+      "words": [
+        "списк"
+      ],
+      "docs": [
+        "operator-manual/110_Card_index.md"
+      ]
+    },
+    {
+      "name": "handlers",
+      "code": [
+        "handlers"
+      ],
+      "words": [
+        "сценари",
+        "обработчик"
+      ],
+      "docs": [
+        "admin-manual/060_Handlers.md"
+      ]
+    },
+    {
+      "name": "sources",
+      "code": [
+        "pages/sources",
+        "entities/sources",
+        "source-group",
+        "source-stream-settings",
+        "create-stream",
+        "duplicate-stream",
+        "transfer-streams",
+        "stream-logs",
+        "pages/queue",
+        "editStream",
+        "pages/stream"
+      ],
+      "words": [
+        "источник"
+      ],
+      "docs": [
+        "admin-manual/070_Videoanalysts.md"
+      ]
+    },
+    {
+      "name": "video_analytics",
+      "code": [
+        "video-analytics",
+        "va-reporter",
+        "api-bindings/streams",
+        "api-bindings/src/streams"
+      ],
+      "words": [
+        "видеоаналитик"
+      ],
+      "docs": [
+        "admin-manual/070_Videoanalysts.md"
+      ]
+    },
+    {
+      "name": "statistics",
+      "code": [
+        "statistic"
+      ],
+      "words": [
+        "статистик"
+      ],
+      "docs": [
+        "operator-manual/105_Statistics.md"
+      ]
+    },
+    {
+      "name": "users",
+      "code": [
+        "pages/accounts",
+        "pages/users",
+        "widgets/users",
+        "features/point/edit-user",
+        "block-user"
+      ],
+      "words": [
+        "пользовател"
+      ],
+      "docs": [
+        "admin-manual/080_Users.md"
+      ]
+    },
+    {
+      "name": "roles",
+      "code": [
+        "pages/roles",
+        "widgets/roles",
+        "entities/roles",
+        "duplicate-role",
+        "edit-role"
+      ],
+      "words": [
+        "роли",
+        "роль "
+      ],
+      "docs": [
+        "admin-manual/090_Roles.md"
+      ]
+    },
+    {
+      "name": "permissions",
+      "code": [
+        "packages/permissions",
+        "edit-permissions"
+      ],
+      "words": [
+        "прав доступа",
+        "доступ"
+      ],
+      "docs": [
+        "admin-manual/090_Roles.md",
+        "admin-manual/080_Users.md"
+      ]
+    },
+    {
+      "name": "permission_tags",
+      "code": [
+        "permission-tag"
+      ],
+      "words": [
+        "тег доступа",
+        "теги доступа"
+      ],
+      "docs": [
+        "admin-manual/100_Permission_tags.md"
+      ]
+    },
+    {
+      "name": "departments",
+      "code": [
+        "pages/departments",
+        "departments",
+        "department"
+      ],
+      "words": [
+        "подразделен"
+      ],
+      "docs": [
+        "admin-manual/110_Department.md"
+      ]
+    },
+    {
+      "name": "deploy",
+      "code": [
+        "docker",
+        "nginx",
+        "Dockerfile"
+      ],
+      "words": [
+        "контейнер",
+        "развертыван"
+      ],
+      "docs": [
+        "installation-manual/055_Deploying_frontend.md"
+      ]
+    }
+  ]
+}

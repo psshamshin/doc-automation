@@ -48,11 +48,11 @@ def section_label(unit: Dict[str, Any], titles: Dict[str, str], lang: str) -> st
     return P.RN_TITLES[lang]["general"]
 
 
-def section_choices(index: Dict[str, Any]) -> List[str]:
+def section_choices(index: Dict[str, Any], guide_dirs: Optional[List[str]] = None) -> List[str]:
     """Разделы, из которых агент выбирает метку строки: «Общее» и названия страниц руководства."""
     titles = page_titles(index, "rus")
     # метка - раздел интерфейса («Раздел "Поиск"»); страницы вроде «Разделы Сервиса» или «Работа с Сервисом» - не разделы
-    return [P.RN_TITLES["rus"]["general"]] + sorted({t for p, t in titles.items() if p.startswith("user-manual/") and t.startswith("Раздел ")})
+    return [P.RN_TITLES["rus"]["general"]] + sorted({t for p, t in titles.items() if p.split("/")[0] in (guide_dirs or ["user-manual"]) and t.startswith("Раздел ")})
 
 
 def agent_label(section: Optional[str], index: Dict[str, Any], lang: str, current: Optional[Dict[str, Any]] = None) -> Optional[str]:
@@ -108,7 +108,7 @@ def bump_versions(ds, component_versions: List[Dict[str, Any]]) -> List[Dict[str
     """Заменяет версию компонента в рабочей копии документации. Повторный запуск ничего не меняет."""
     done = []
     for cv in component_versions:
-        rx = re.compile("(" + re.escape(cv["variable"]) + r"\s*=\s*)([\w.\-]+)")
+        rx = re.compile(cv.get("regex") or "(" + re.escape(cv["variable"]) + r"\s*=\s*)([\w.\-]+)")
         for lang in ds.langs:
             root = DOCS.workspace_root(ds.result_dir, lang)
             for h in cv.get("doc_mentions", {}).get(lang, []):
@@ -160,12 +160,16 @@ def write_release_notes(ds, units: List[Dict[str, Any]], decisions: Dict[str, st
             ti = [i for i, l in enumerate(rows) if l.lstrip().startswith("|")]
             if ti:
                 comp_title = next((rows[i] for i in range(ti[0] - 1, -1, -1) if rows[i].strip().startswith("**")), "")
-                rx = re.compile(r"(\|\s*" + re.escape(P.UI_COMPONENT) + r"\s*\|\s*)(\S+)(\s*)(\|)")
+                rx = re.compile(r"(\|\s*" + re.escape(ds.profile["ui_component"]) + r"\s*\|\s*)(\S+)(\s*)(\|)")
 
                 def repl(m):
                     pad = max(len(m.group(2)) + len(m.group(3)) - len(v["ui_new"]), 1)
                     return m.group(1) + v["ui_new"] + " " * pad + m.group(4)
-                L += [comp_title, "", *[rx.sub(repl, r) for r in rows[ti[0]:ti[-1] + 1]], ""]
+                L += ([comp_title, ""] if comp_title else []) + [*[rx.sub(repl, r) for r in rows[ti[0]:ti[-1] + 1]], ""]
+        if not prev or not any(l.lstrip().startswith("|") for l in prev.splitlines()):
+            # в образце нет таблицы версий (например, заглушка первого выпуска): известна только версия интерфейса
+            head = ("**Сервис**", "**Используемая версия**") if lang == "rus" else ("**Service**", "**Used Version**")
+            L += [f"| {head[0]} | {head[1]} |", "| --- | --- |", f"| {ds.profile['ui_component']} | {v['ui_new']} |", ""]
         accepted = [u for u in units if decisions.get(u["id"]) in ("doc", "langs", "rn") and u["id"] in lines]
         for cat in P.RN_CATEGORIES:
             group = [u for u in accepted if (lines[u["id"]].get("category") or ("fix" if is_fix_unit(u, decisions) else "change")) == cat]

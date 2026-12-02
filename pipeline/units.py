@@ -164,10 +164,10 @@ def decide_product(unit, jira_issue, entry_files: Dict[str, Set[str]], reachable
     # Jira относит задачу к другому продукту (изменение 16)
     if code["value"] == "point2":
         code["jira_conflict"] = jira_other
-        code["reasons"] = code["reasons"] + [f"в Jira задача отнесена к другому продукту ({jira_other}), но ее код использует POINT 2"]
+        code["reasons"] = code["reasons"] + [f"в Jira задача отнесена к другому продукту ({jira_other}), но ее код использует {rules['product']['title']}"]
         return code
     return {"value": "other", "rule": "В2", "reasons": [f"Jira: задача отнесена к другому продукту ({jira_other}), "
-                                                         "кода POINT 2 у значимых записей нет"]}
+                                                         f"кода {rules['product']['title']} у значимых записей нет"]}
 
 
 def jira_product(jira_issue, rules) -> Optional[str]:
@@ -339,7 +339,7 @@ def action_of(product, visibility, klass) -> Dict[str, str]:
         return {"value": "rn_and_check_langs", "why": "локализация: строка RN + проверить список языков в доке"}
     if klass["value"] == "Д8":
         return {"value": "rn_and_check_doc", "why": "исправление: строка RN + проверить, не описывала ли дока ошибочное поведение"}
-    return {"value": "doc_and_rn", "why": "видимое изменение POINT 2"}
+    return {"value": "doc_and_rn", "why": "видимое изменение продукта"}
 
 
 # ---------------------------------------------------------------- сборка

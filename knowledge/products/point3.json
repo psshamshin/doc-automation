@@ -1,0 +1,60 @@
+{
+  "_about": "Профиль продукта: все, чем продукт отличается от других. Остальные правила общие (knowledge/rules.json).",
+  "name": "point3",
+  "title": "LUNA POINT 3",
+  "short": "POINT 3",
+  "detect_in_docs": "SECURE_UI_TAG",
+  "app_dir": "apps/point3",
+  "entry_dirs": [
+    "apps/point3/src"
+  ],
+  "app_translations_dir": "apps/point3/src/app/translations",
+  "ui_component": "SECURE_UI_TAG",
+  "ui_version_label": "SECURE_UI_TAG",
+  "ui_version_regex": "(`SECURE_UI_TAG`[^\\n]*?`)(\\d+\\.\\d+\\.\\d+)",
+  "guide_dirs": [
+    "operator-manual",
+    "admin-manual"
+  ],
+  "doc_map": "knowledge/doc_map_point3.json",
+  "product": {
+    "jira_point_tag": "point3",
+    "other_app_dirs": [
+      "apps/point",
+      "apps/clementine",
+      "apps/luna"
+    ],
+    "other_product_file_markers": [],
+    "text_markers": {
+      "point2": {
+        "tags": [
+          "point2"
+        ],
+        "regex": [
+          "\\bpoint\\s?2\\b",
+          "\\bпоинт\\s?2\\b"
+        ],
+        "unless_regex": [
+          "point\\s?3"
+        ]
+      },
+      "clementine": {
+        "tags": [
+          "checks"
+        ],
+        "regex": [
+          "\\bclem",
+          "клементин"
+        ],
+        "unless_regex": []
+      }
+    },
+    "jira_other_tags": [
+      "point",
+      "point2",
+      "clementine",
+      "luna-ui",
+      "luna"
+    ]
+  }
+}

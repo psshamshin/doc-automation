@@ -89,13 +89,13 @@ def render(ds, units: List[Dict[str, Any]], conf: Dict[str, Dict[str, Any]], cod
         up = "../" * len(ds.run_dir.resolve().relative_to(ds.base.resolve()).parts)
     except ValueError:
         up = ""
-    L = [f"# Проверка решений: релиз {v['release']} (набор данных {ds.name})", "",
+    L = [f"# Проверка решений: {ds.profile['title']} {v['release']} (набор данных {ds.name})", "",
          f"Проверено: [{'x' if reviewed else ' '}]", "",
          "Этот файл собран кодом. Агент запустится только после вашей проверки.",
          f"Правила, по которым приняты решения, и расшифровка кодов (В5, Г1, Д3, И4): [{P.RULES_DOC}]({up}{P.RULES_DOC}).", "",
          "1. В таблице ниже у каждой задачи стоит одна отметка `[x]`. Если не согласны, переставьте ее.",
          "2. Поставьте `x` в строке «Проверено» наверху: `Проверено: [x]`.",
-         f"3. Запустите: `python3 -m pipeline agent {ds.name}`.", "",
+         f"3. Запустите: `python3 -m pipeline agent \"{ds.name}\"`.", "",
          "| Отметка | Что значит |", "| --- | --- |",
          "| Принять | Согласен с решением правил |",
          "| Отклонить | Не согласен: задачу в работу не брать. Если правила задачу отбросили, ее проверит агент |",
@@ -105,7 +105,8 @@ def render(ds, units: List[Dict[str, Any]], conf: Dict[str, Dict[str, Any]], cod
          f"| Новый релиз | {v['release']} | {v['release_source']} |",
          f"| Дата релиза | {v['release_date'] or 'неизвестна'} | база знаний или release notes техписа |",
          f"| Документация предыдущего релиза | {v['docs_base_version'] or 'не определена'} | последний файл release notes |",
-         f"| Интерфейс | {v['ui_old']} -> {v['ui_new']} | `{P.APP_PACKAGE_JSON}` в папках с кодом |",
+         f"| Продукт | {ds.profile['title']} | профиль `knowledge/products/{ds.profile['name']}.json` |",
+         f"| Интерфейс | {v['ui_old']} -> {v['ui_new']} | `{ds.profile['app_dir']}/package.json` в папках с кодом |",
          f"| Задач Jira в выгрузке | {jira_count} | файлы выгрузки в наборе данных |", ""]
     for n in v["notes"]:
         L.append(f"- **Внимание:** {n}")
@@ -117,7 +118,7 @@ def render(ds, units: List[Dict[str, Any]], conf: Dict[str, Dict[str, Any]], cod
                 if b["mismatch"] else "")
         L.append(f"- [{b['lang']}] `{b['file']}`: версия интерфейса `{b['variable']}` {b['old']} -> {b['new']}.{warn}")
     if not code_edits:
-        L.append(f"- Переменная `{P.UI_VERSION_VARIABLE}` в документации не найдена, версия не обновлена.")
+        L.append(f"- Переменная `{ds.profile['ui_version_label']}` в документации не найдена, версия не обновлена.")
     L += ["", "## Решения по задачам", "",
           "| Задача | Что изменилось | Решение правил | Основание для проверки | Принять | Отклонить | Агенту |",
           "| --- | --- | --- | --- | :-: | :-: | :-: |"]
@@ -172,7 +173,7 @@ def render(ds, units: List[Dict[str, Any]], conf: Dict[str, Dict[str, Any]], cod
     if jira_extra:
         L += ["", "## Задачи Jira, которых нет в списке изменений", "",
               "Эти задачи есть в выгрузке Jira, но разработчики не записали их в список изменений. Решений по ним "
-              "нет: пайплайну не к чему привязать код. Проверьте по ссылке, не изменился ли интерфейс POINT 2.", "",
+              "нет: пайплайну не к чему привязать код. Проверьте по ссылке, не изменился ли интерфейс продукта.", "",
               "| Задача | Название | Метки продукта |", "| --- | --- | --- |"]
         for x in jira_extra:
             url = task_url(template, x["key"])
