@@ -133,6 +133,11 @@
     }
   },
   "visibility": {
+    "build_gate_regex": [
+      "import\\.meta\\.env\\.DEV\\b",
+      "import\\.meta\\.env\\.MODE\\s*[!=]==?\\s*['\"]development['\"]",
+      "process\\.env\\.NODE_ENV\\s*[!=]==?\\s*['\"]development['\"]"
+    ],
     "invisible_categories": [
       "test",
       "changelog",

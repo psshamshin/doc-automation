@@ -152,3 +152,21 @@ def reachable_from(root: Path, entry_dirs: List[str]) -> Dict[str, object]:
                 queue.append(tgt)
     rel = sorted(str(p.relative_to(root)) for p in seen if root in p.parents or p == root)
     return {"files": rel, "unresolved_internal": dict(sorted(unresolved.items(), key=lambda kv: -kv[1])[:200])}
+
+
+def build_gates(root: Path, files: List[str], patterns: List[str], skip=None, before: int = 1, after: int = 5) -> List[Dict[str, object]]:
+    """Места кода, видимые только в отдельной сборке (например, dev): условие и несколько строк вокруг.
+
+    files - пути относительно root (достижимые из приложения); skip(path) - пропустить файл (тесты, моки).
+    """
+    rx = [re.compile(p) for p in patterns]
+    out: List[Dict[str, object]] = []
+    for rel in files:
+        if Path(rel).suffix not in CODE_EXT or (skip and skip(rel)):
+            continue
+        lines = (read_text(root / rel) or "").splitlines()
+        for i, line in enumerate(lines):
+            if any(r.search(line) for r in rx):
+                part = [x.strip() for x in lines[max(0, i - before):i + after + 1] if x.strip()]
+                out.append({"path": rel, "line": i + 1, "code": " ".join(part)[:400]})
+    return out

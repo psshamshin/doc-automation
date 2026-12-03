@@ -24,7 +24,7 @@ from .. import draft as DRAFT
 from .. import product as P
 from .. import validation as V
 from ..common import ROOT, load_json, log, read_text, save_json, save_text
-from .tasks import (CHECKS_ID, PROMPTS, checks_unit, STALE_ID, agent_cmd, build_queue, render_task, stale_unit, unit_dir, unit_pages, unit_sources,
+from .tasks import (CHECKS_ID, PROMPTS, checks_unit, STALE_ID, agent_cmd, build_queue, render_task, stale_unit, unit_dir, allowed_pages, unit_sources,
                     workspace, index_of)
 from .verify import _ui_vocabulary, Docs, apply_ops, check_answer, rename_pairs, verify_answer, verify_rn
 
@@ -162,8 +162,8 @@ def run(ds, units: List[Dict[str, Any]], conf: Dict[str, Any], decisions: Dict[s
                                             "summary", "approx", "seconds", "renames") if k in old})
             rec["answer_sha"] = old["answer_sha"]
             return
-        if rec["kind"] == "write_doc" and not unit_pages(ds, by_id[rec["unit"]]):
-            rec.update(status="unknown", note="для задачи не найдена страница документации (карта knowledge/doc_map.json): править нечего")
+        if rec["kind"] == "write_doc" and not allowed_pages(ds, by_id[rec["unit"]]):
+            rec.update(status="unknown", note="у задачи нет страниц документации, которые можно править")
             return
         obtain(rec)
         chk = check_answer(path, rec)

@@ -57,6 +57,9 @@ def step_collect(ds: Dataset) -> None:
         "old_count": len(r_old["files"]), "new_count": len(r_new["files"]),
         "unresolved_old": r_old["unresolved_internal"], "unresolved_new": r_new["unresolved_internal"],
         "files": sorted(set(r_old["files"]) | set(r_new["files"])),
+        # что в новой версии видно только в отдельной сборке (dev): записи списка изменений могли устареть
+        "build_gates_new": IG.build_gates(new, r_new["files"], ds.rules["visibility"].get("build_gate_regex", []),
+                                          skip=lambda f: TD.categorize(f, ds.rules) in ds.rules["visibility"]["invisible_categories"]),
     })
 
     log("4/5 строки интерфейса")

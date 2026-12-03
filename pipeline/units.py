@@ -223,10 +223,15 @@ def _product_by_code(unit, entry_files: Dict[str, Set[str]], reachable: Set[str]
     return {"value": "needs_review", "rule": "В9", "reasons": ["файлы не привязаны, меток нет — нужна проверка"]}
 
 
-def decide_visibility(sig_entries, files, i18n, rules) -> Dict[str, Any]:
-    """Видимость по значимым записям и файлам, привязанным только к ним (изменение 1)."""
+def decide_visibility(sig_entries, files, i18n, rules, entry_files=None) -> Dict[str, Any]:
+    """Видимость по значимым записям и файлам, привязанным только к ним (изменение 1).
+
+    По категориям файлов (Г4, Г3) судим, только если файлы есть у каждой значимой записи: запись без файлов могла
+    изменить то, чего в файлах не видно (например, снять гейт сборки).
+    """
     vis = rules["visibility"]
     cats = {f["category"] for f in files}
+    by_files = bool(files) and (entry_files is None or all(entry_files.get(e["id"]) for e in sig_entries))
     if not sig_entries:
         return {"value": "not_visible", "rule": "Г4",
                 "reasons": ["нет значимых записей: только другой продукт, тесты и технические записи"]}
@@ -234,9 +239,9 @@ def decide_visibility(sig_entries, files, i18n, rules) -> Dict[str, Any]:
         return {"value": "visible", "rule": "Г1", "reasons": ["изменены строки интерфейса в файлах значимых записей"]}
     if any("/navigation/" in f["path"] or "/routes" in f["path"] or "/permissions/" in f["path"] for f in files):
         return {"value": "visible", "rule": "Г2", "reasons": ["изменены навигация, роуты или права"]}
-    if files and cats <= set(vis["invisible_categories"]):
+    if by_files and cats <= set(vis["invisible_categories"]):
         return {"value": "not_visible", "rule": "Г4", "reasons": [f"только файлы категорий {sorted(cats)}"]}
-    if files and cats <= {"style"} | set(vis["invisible_categories"]):
+    if by_files and cats <= {"style"} | set(vis["invisible_categories"]):
         return {"value": "style_only", "rule": "Г3", "reasons": ["только стили: в доку не идет, возможна пересъемка скрина"]}
     # Г3 по тексту (изменение 8): все значимые записи - исправления оформления
     style_words = vis.get("style_keywords", [])
@@ -411,7 +416,7 @@ def build_units(changelog: Dict[str, Any], code: Dict[str, Any], reach: Set[str]
         i18n["other_product"] = [{"locale": x["locale"], "value": x.get("value", x.get("new"))} for x in foreign]
         jira_issue = jira.get(g["task"]) if g["task"] else None
         product = decide_product(g, jira_issue, g["_entry_files"], reach, rules)
-        visibility = decide_visibility(rel_entries, rel_files, i18n, rules)
+        visibility = decide_visibility(rel_entries, rel_files, i18n, rules, g["_entry_files"])
         klass = decide_class(g, rel_files, i18n, locale_added, rules)
         action = action_of(product, visibility, klass)
         if action["value"] == "skip":
