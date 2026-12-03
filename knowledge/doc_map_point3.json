@@ -9,7 +9,9 @@
       ],
       "words": [
         "меню",
-        "навигац"
+        "навигац",
+        "menu",
+        "navbar"
       ],
       "docs": [
         "operator-manual/050_Work.md",
@@ -41,7 +43,9 @@
       ],
       "words": [
         "локал",
-        "язык"
+        "язык",
+        "locale",
+        "language"
       ],
       "docs": [
         "operator-manual/050_Work.md",
@@ -55,7 +59,8 @@
         "/search/"
       ],
       "words": [
-        "поиск"
+        "поиск",
+        "search"
       ],
       "docs": [
         "operator-manual/100_Search.md"
@@ -69,7 +74,8 @@
         "point/event-list-page"
       ],
       "words": [
-        "архив событий"
+        "архив событий",
+        "archive"
       ],
       "docs": [
         "operator-manual/080_Archive.md"
@@ -83,7 +89,8 @@
       ],
       "words": [
         "детали события",
-        "деталей события"
+        "деталей события",
+        "event details"
       ],
       "docs": [
         "operator-manual/081_Event_details.md"
@@ -98,7 +105,12 @@
       ],
       "words": [
         "панел оператора",
-        "панели оператора"
+        "панели оператора",
+        "operator pane",
+        "workspace",
+        "лент",
+        "ва-событ",
+        "событий ва"
       ],
       "docs": [
         "operator-manual/070_Operator_panel.md"
@@ -112,7 +124,8 @@
       ],
       "words": [
         "деталями лица",
-        "странице лица"
+        "странице лица",
+        "face details"
       ],
       "docs": [
         "operator-manual/082_Face_details.md"
@@ -129,7 +142,8 @@
       ],
       "words": [
         "картотек",
-        "карточк"
+        "карточк",
+        "card"
       ],
       "docs": [
         "operator-manual/110_Card_index.md"
@@ -144,7 +158,8 @@
         "/lists"
       ],
       "words": [
-        "списк"
+        "списк",
+        "lists"
       ],
       "docs": [
         "operator-manual/110_Card_index.md"
@@ -157,7 +172,9 @@
       ],
       "words": [
         "сценари",
-        "обработчик"
+        "обработчик",
+        "handler",
+        "scenario"
       ],
       "docs": [
         "admin-manual/060_Handlers.md"
@@ -176,10 +193,13 @@
         "stream-logs",
         "pages/queue",
         "editStream",
-        "pages/stream"
+        "pages/stream",
+        "source-live"
       ],
       "words": [
-        "источник"
+        "источник",
+        "stream",
+        "source"
       ],
       "docs": [
         "admin-manual/070_Videoanalysts.md"
@@ -194,10 +214,48 @@
         "api-bindings/src/streams"
       ],
       "words": [
-        "видеоаналитик"
+        "видеоаналитик",
+        "analytics"
       ],
       "docs": [
         "admin-manual/070_Videoanalysts.md"
+      ]
+    },
+    {
+      "name": "video_analytics_events",
+      "code": [
+        "video-analytics-archive",
+        "va-event-archive",
+        "va-event-details",
+        "va-event-list",
+        "general-events"
+      ],
+      "words": [
+        "архив ва",
+        "архива ва",
+        "архив видеоаналитик",
+        "деталей события ва",
+        "детали события ва"
+      ],
+      "docs": [
+        "operator-manual/080_Archive.md",
+        "operator-manual/070_Operator_panel.md"
+      ]
+    },
+    {
+      "name": "alarm",
+      "code": [
+        "laurent",
+        "alarm"
+      ],
+      "words": [
+        "тревог",
+        "лаурент",
+        "laurent"
+      ],
+      "docs": [
+        "operator-manual/070_Operator_panel.md",
+        "installation-manual/055_Deploying_frontend.md"
       ]
     },
     {
@@ -206,7 +264,8 @@
         "statistic"
       ],
       "words": [
-        "статистик"
+        "статистик",
+        "statistic"
       ],
       "docs": [
         "operator-manual/105_Statistics.md"
@@ -222,7 +281,8 @@
         "block-user"
       ],
       "words": [
-        "пользовател"
+        "пользовател",
+        "user"
       ],
       "docs": [
         "admin-manual/080_Users.md"
@@ -239,7 +299,8 @@
       ],
       "words": [
         "роли",
-        "роль "
+        "роль ",
+        "role"
       ],
       "docs": [
         "admin-manual/090_Roles.md"
@@ -267,7 +328,8 @@
       ],
       "words": [
         "тег доступа",
-        "теги доступа"
+        "теги доступа",
+        "permission tag"
       ],
       "docs": [
         "admin-manual/100_Permission_tags.md"
@@ -281,7 +343,8 @@
         "department"
       ],
       "words": [
-        "подразделен"
+        "подразделен",
+        "department"
       ],
       "docs": [
         "admin-manual/110_Department.md"

@@ -9,6 +9,7 @@ from __future__ import annotations
 import difflib
 import json
 import os
+import posixpath
 import re
 import shlex
 from pathlib import Path
@@ -194,6 +195,24 @@ def app_locales_text(ds) -> str:
             + ("; набор не изменился" if not added and not removed else ""))
 
 
+GATES_SOURCE = "sources/build_gates.md"
+DEV_WORDS = re.compile(r"\bdev\b|dev-|гейт|feature.?flag|фич[еа]-?флаг|только в dev", re.I)
+
+
+def build_gates_text(ds) -> str:
+    """Факт для всех задач: что в новой версии видно только в dev-сборке (код нашел условия сборки сам)."""
+    p = ds.data_dir / "02_reachability.json"
+    gates = (load_json(p) if p.is_file() else {}).get("build_gates_new", [])
+    head = (f"# Что в новой версии {ds.profile['short']} видно только в dev-сборке\n\n"
+            "Код проверил итоговый код новой версии (условия вида `import.meta.env.DEV`). Записи списка изменений "
+            "описывают состояние на момент своей версии: пометки «(dev)», «DEV-гейт», «только в dev» могли устареть, "
+            "если гейт сняли позже в этом же релизе. Видимость решает этот список.\n\n")
+    if not gates:
+        return head + "Условий dev-сборки нет: все, что есть в коде приложения, видно в обычной сборке.\n"
+    return head + "Только эти места не видны в обычной сборке, остальное видно:\n\n" + "".join(
+        f"- `{g['path']}:{g['line']}`: `{g['code']}`\n" for g in gates)
+
+
 def _mentions_languages(u: Dict[str, Any]) -> bool:
     return any("локал" in e["text"].lower() or "язык" in e["text"].lower() for e in u["entries"])
 
@@ -206,6 +225,9 @@ def unit_sources(ds, u: Dict[str, Any]) -> Dict[str, Path]:
     digest = ds.data_dir / "agent_digest" / f"{unit_dir(u['id'])}.md"
     save_text(digest, build_digest(ds, u))           # всегда заново: привязка файлов к задаче могла измениться
     out: Dict[str, Path] = {f"{base}/changes.md": digest}
+    gates = ds.data_dir / "agent_digest" / "build_gates.md"
+    save_text(gates, build_gates_text(ds))
+    out[GATES_SOURCE] = gates
     for f in u["files"]:
         if f.get("relevant") and f.get("patch"):
             out[f"{base}/patches/{Path(f['patch']).name}"] = ds.data_dir / "code" / f["patch"]
@@ -222,6 +244,33 @@ def unit_pages(ds, u: Dict[str, Any]) -> List[str]:
     pages = sorted({c["doc"] for c in u["doc_candidates"]})
     return [f"docs/MD_{lang}/docs/{p}" for lang in ds.langs for p in pages
             if (ds.result_dir / f"MD_{lang}" / "docs" / p).is_file()]
+
+
+def guide_pages(ds) -> List[Dict[str, str]]:
+    """Страницы руководств продукта (guide_dirs профиля) и подключаемые в них файлы: путь от docs/ и заголовок."""
+    files = index_of(ds).get("rus", {}).get("files", [])
+    by_path = {f["path"]: f for f in files}
+    out: Dict[str, str] = {}
+    for f in files:
+        if f["path"].split("/")[0] not in ds.profile["guide_dirs"]:
+            continue
+        out[f["path"]] = next((h["text"] for h in f["headings"] if h["level"] == 1), "")
+        for inc in f.get("includes", []):
+            q = posixpath.normpath(posixpath.join(posixpath.dirname(f["path"]), inc["path"]))
+            if q in by_path:
+                out.setdefault(q, "подключается в " + f["path"])
+    return [{"path": k, "title": v} for k, v in sorted(out.items())]
+
+
+def allowed_pages(ds, u: Dict[str, Any]) -> List[str]:
+    """Страницы, которые можно править: найденные по карте, а для решения и правки по задаче - любые страницы руководств
+    (новая функция часто описывается там, куда карта не ведет)."""
+    own = unit_pages(ds, u)
+    if u.get("_checks") or u.get("_stale"):
+        return own
+    more = [f"docs/MD_{lang}/docs/{g['path']}" for lang in ds.langs for g in guide_pages(ds)
+            if (ds.result_dir / f"MD_{lang}" / "docs" / g["path"]).is_file()]
+    return own + [x for x in more if x not in own]
 
 
 # ---------------------------------------------------------------- текст задания
@@ -255,8 +304,14 @@ def _sources_block(ds, u: Dict[str, Any]) -> List[str]:
             + ([f"- `sources/{CHECKS_ID}/code/` - код новой версии для находок «названия не было на экране и до релиза» "
                 f"({len(u['_code'])} файлов). Ищи по ключу перевода или по слову, не читай все подряд. Папки: "
                 + ", ".join(sorted({f"`sources/{CHECKS_ID}/code/{Path(c).parent}/`" for c in u["_code"]}))] if u.get("_code") else [])
-    L = ["", "## Страницы документации", "", "Правки можно предлагать только для этих страниц.", ""]
-    L += [f"- `{p}`" for p in unit_pages(ds, u)] or ["Страниц нет."]
+    L = ["", "## Страницы документации", "", "Страницы раздела, к которому относится изменение (по карте). Начни с них.", ""]
+    L += [f"- `{p}`" for p in unit_pages(ds, u)] or ["По карте страниц не нашлось: выбери по заголовкам ниже."]
+    own = {p for p in unit_pages(ds, u)}
+    more = [g for g in guide_pages(ds) if f"docs/MD_rus/docs/{g['path']}" not in own]
+    if more and not u.get("_stale"):
+        L += ["", "Если изменение описывается на другой странице (например, новая функция видна в нескольких разделах), "
+                  "можно править и эти страницы. Путь EN такой же, с `MD_eng`:", ""]
+        L += [f"- `docs/MD_rus/docs/{g['path']}`" + (f" - {g['title']}" if g["title"] else "") for g in more]
     L += ["", "## Разрешенные источники", "",
           "Открывай только их. В подтверждениях указывай источник точно так, как он записан здесь.", ""]
     if not u.get("_stale"):
@@ -269,7 +324,8 @@ def _sources_block(ds, u: Dict[str, Any]) -> List[str]:
     patches = [x for x in srcs[1:] if "/patches/" in x]
     if patches:
         L.append(f"- `sources/{unit_dir(u['id'])}/patches/` - полные патчи ({len(patches)}); нужны, только если строка в сводке обрезана")
-    L += [f"- `{x}`" for x in srcs[1:] if "/patches/" not in x]
+    L += [f"- `{x}`" + (" - что видно только в dev-сборке (по итоговому коду)" if x == GATES_SOURCE else "")
+          for x in srcs[1:] if "/patches/" not in x]
     return L
 
 
@@ -293,6 +349,12 @@ def _unit_context(ds, u: Dict[str, Any], conf: Dict[str, Any]) -> str:
         fact = app_locales_text(ds)
         if fact:
             L += ["", f"Настройки языков (код сравнил обе версии): {fact}."]
+    if any(DEV_WORDS.search(e["text"]) for e in u["entries"]):
+        p = ds.data_dir / "02_reachability.json"
+        gates = (load_json(p) if p.is_file() else {}).get("build_gates_new", [])
+        where = ", ".join(f"`{g['path']}:{g['line']}`" for g in gates[:10]) or "нигде"
+        L += ["", f"Записи упоминают dev-сборку. Итоговый код новой версии (код проверил сам): видно только в dev - {where}; "
+                  f"остальное видно в обычной сборке. Подробности и цитаты: `{GATES_SOURCE}`."]
     if u.get("jira"):
         L += ["", f"Задача в Jira: {u['jira'].get('summary') or ''}", "", (u["jira"].get("description") or "")[:1500]]
     src_files = [f for f in u["files"] if f.get("relevant") and f["category"] == "source"]

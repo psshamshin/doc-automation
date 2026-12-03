@@ -18,7 +18,7 @@ from .. import docs as DOCS
 from .. import product as P
 from ..checks import BRAND_RE
 from ..common import load_json, read_text, save_text
-from .tasks import _checks_context, _stale_context, _unit_context, unit_pages, unit_sources
+from .tasks import _checks_context, _stale_context, _unit_context, allowed_pages, unit_sources
 
 STATUSES = ("done", "unknown")      # unknown: в источниках нет фактов, вывода нет, ничего не вносится
 DECISIONS = ("doc", "rn", "langs", "screens", "skip")
@@ -267,7 +267,7 @@ def verify_answer(ds, u: Dict[str, Any], kind: str, answer: Dict[str, Any], docs
     решение не принято; notes - замечания (шаги ссылаются на файлы вне источников): на прием не влияют.
     """
     approx: List[str] = []
-    sources, pages = unit_sources(ds, u), unit_pages(ds, u)
+    sources, pages = unit_sources(ds, u), allowed_pages(ds, u)
     printed = _stale_context(ds, u) if u.get("_stale") else _checks_context(ds, u) if u.get("_checks") else _unit_context(ds, u, conf)       # как напечатано в задании
     known = _norm(" \n ".join(_virtual_text(u, k) for k in VIRTUAL_SOURCES))
 

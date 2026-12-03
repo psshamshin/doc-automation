@@ -73,7 +73,7 @@ class WorkspaceTest(AgentCase):
         names = {p.relative_to(self.ws).as_posix() for p in self.ws.rglob("*") if p.is_file()}
         self.assertFalse(any(x in n for n in names for x in ("TODO", "RULES", ".py", "reference")))
         self.assertEqual(sorted(p.name for p in (self.ws / "sources").iterdir()),
-                         ["GUI-103", "GUI-104", "GUI-105", "GUI-106", "NOTASK_0.10.0_7"])     # отброшенных задач нет
+                         ["GUI-103", "GUI-104", "GUI-105", "GUI-106", "NOTASK_0.10.0_7", "build_gates.md"])     # отброшенных задач нет
         task = (self.ws / "tasks/GUI-105__write_doc.md").read_text(encoding="utf-8")
         self.assertIn("- `docs/MD_rus/docs/user-manual/100_Orders.md`", task)
         self.assertIn("- `sources/GUI-105/changes.md`", task)
@@ -171,6 +171,19 @@ class RejectionTest(AgentCase):
                 q = self.items()["GUI-105__write_doc"]
                 self.assertEqual((q["status"], len(q["applied"])), ("done", 2))
                 self.assertTrue(any(note in n for n in q["notes"]), q["notes"])
+
+    def test_edit_on_a_guide_page_outside_the_map_is_accepted(self):
+        self.start(**{"NOTASK:0.10.0#7": 1})
+        ev = [{"source": "changelog", "quote": self.entry()}]
+        line = "Нажмите кнопку «Сбросить», чтобы очистить фильтр."
+        self.answer("GUI-105__write_doc", edits=[
+            {"file": "docs/MD_rus/docs/user-manual/050_Work.md", "find": line, "replace": line + "\n\nНовый абзац.", "what": "новое", "evidence": ev},
+            {"file": "docs/MD_eng/docs/user-manual/050_Work.md", "find": 'Click "Reset" to clear the filter.',
+             "replace": 'Click "Reset" to clear the filter.\n\nNew paragraph.', "what": "new", "evidence": ev}])
+        self.cli("agent")
+        q = self.items()["GUI-105__write_doc"]
+        self.assertEqual((q["status"], len(q["applied"])), ("done", 2), q.get("problems"))
+        self.assertIn("Новый абзац.", self.result("MD_rus/docs/user-manual/050_Work.md"))
 
     def test_one_bad_edit_does_not_cancel_the_good_one(self):
         self.start(**{"NOTASK:0.10.0#7": 1})
@@ -306,13 +319,23 @@ class ChainTest(AgentCase):
         self.assertEqual(q[f"{item}__write_doc"]["status"], "prepared")
         self.assertTrue((self.ws / f"tasks/{item}__write_doc.md").is_file())
 
-    def test_task_without_pages_is_not_given_to_the_agent(self):
+    def test_task_without_map_pages_may_use_any_guide_page(self):
         for lang in ("rus", "eng"):
             (self.out / P.OUT_RESULT / f"MD_{lang}/docs/user-manual/100_Orders.md").unlink()
+        self.start(**{"NOTASK:0.10.0#7": 1})
+        task = (self.ws / "tasks/GUI-105__write_doc.md").read_text(encoding="utf-8")
+        self.assertIn("По карте страниц не нашлось", task)
+        self.assertIn("- `docs/MD_rus/docs/user-manual/050_Work.md`", task)
+        self.assertEqual(self.items()["GUI-105__write_doc"]["status"], "prepared")
+
+    def test_task_without_any_page_is_not_given_to_the_agent(self):
+        for lang in ("rus", "eng"):
+            for page in ("100_Orders.md", "050_Work.md"):
+                (self.out / P.OUT_RESULT / f"MD_{lang}/docs/user-manual/{page}").unlink()
         self.start("--cmd", STUB, **{"NOTASK:0.10.0#7": 1})
         q = self.items()["GUI-105__write_doc"]
         self.assertEqual(q["status"], "unknown")
-        self.assertIn("не найдена страница", q["note"])
+        self.assertIn("нет страниц документации", q["note"])
 
     def test_checks_after_edits_become_a_task_and_a_fix_is_applied(self):
         self.start("--cmd", STUB, **{"NOTASK:0.10.0#7": 1})
