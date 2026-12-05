@@ -43,7 +43,10 @@ def ask_model(instruction, payload, fields=None):
         subprocess.run(command, cwd=temp, input=instruction + "\n" + json.dumps(payload, ensure_ascii=False),
                        text=True, check=True, timeout=360)
         raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", answer.read_text().strip())
-        result = json.loads(raw)
+        result, end = json.JSONDecoder().raw_decode(raw)
+        # A few free-form replies append an extra closing brace to a complete object.
+        if raw[end:].strip().strip("}"):
+            raise ValueError("Unexpected text after the JSON response")
     with Path("model_calls.jsonl").open("a") as log:
         print(json.dumps({"seconds": round(time.monotonic() - start, 2), "stage":
                          "translation" if instruction.startswith("Translate the completed") else "draft", "model": MODEL}),

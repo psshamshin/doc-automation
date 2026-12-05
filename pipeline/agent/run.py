@@ -59,13 +59,7 @@ def write_task(ds, rec: Dict[str, Any], prompts: Dict[str, str], units_by_id: Di
             shutil.copyfile(src, w / dst)
 
 
-def refresh_workspace(ds, recs: List[Dict[str, Any]], prompts: Dict[str, str], units_by_id: Dict[str, Any]) -> None:
-    """Собирает папку агента заново: документация, задания, источники. Ответы и progress.md сохраняются."""
-    w = workspace(ds)
-    for sub in ("docs", "tasks", "sources"):
-        if (w / sub).exists():
-            shutil.rmtree(w / sub)
-    sync_docs(ds)
+def write_terminology(ds, w) -> None:
     labels = {}
     rows_path = ds.data_dir / "03_i18n_rows.json"
     if rows_path.is_file():
@@ -86,6 +80,17 @@ def refresh_workspace(ds, recs: List[Dict[str, Any]], prompts: Dict[str, str], u
                     cells[1].strip() for line in content.splitlines() if (cells := line.split("|"))[0] == ""
                     and len(cells) >= 3 and re.search(r"[^\W_]", cells[1]))
     save_json(w / "doc_terms.json", {lang: sorted(terms) for lang, terms in glossary.items()})
+
+
+def refresh_workspace(ds, recs: List[Dict[str, Any]], prompts: Dict[str, str], units_by_id: Dict[str, Any], translation: bool = False) -> None:
+    """Собирает папку агента заново: документация, задания, источники. Ответы и progress.md сохраняются."""
+    w = workspace(ds)
+    for sub in ("docs", "tasks", "sources"):
+        if (w / sub).exists():
+            shutil.rmtree(w / sub)
+    sync_docs(ds)
+    if translation:
+        write_terminology(ds, w)
     (w / "answers").mkdir(parents=True, exist_ok=True)
     if not (w / "progress.md").exists():
         save_text(w / "progress.md", "# Ход работы агента\n\nАгент дописывает сюда строку в начале и в конце каждого задания и на каждом шаге.\n\n")
@@ -118,6 +123,7 @@ def run(ds, units: List[Dict[str, Any]], conf: Dict[str, Any], decisions: Dict[s
         by_id[STALE_ID] = stale_unit(ds, stale, units)
     command = agent_cmd(cmd)
     launch = bool(command) and not dry_run
+    translation = launch and Path(command[-1]).name == "gpt_agent.py"
     w = workspace(ds)
     qpath = ds.agent_dir / "queue.json"
     prev_q = load_json(qpath) if qpath.is_file() else {}
@@ -244,7 +250,7 @@ def run(ds, units: List[Dict[str, Any]], conf: Dict[str, Any], decisions: Dict[s
         return rs[-1]
 
     if launch:                                    # агент запускается в своей папке: она должна быть собрана до запуска
-        refresh_workspace(ds, [new_rec(b) for b in queue], prompts, by_id)
+        refresh_workspace(ds, [new_rec(b) for b in queue], prompts, by_id, translation)
 
     # --- решения и правки по задачам, затем устаревшие названия
     pending_decide = False
@@ -385,7 +391,7 @@ def run(ds, units: List[Dict[str, Any]], conf: Dict[str, Any], decisions: Dict[s
     for r in recs:
         if r["unit"] in by_id or r["unit"] is None:
             prompts[r["id"]] = render_task(ds, r, by_id, conf, final)
-    refresh_workspace(ds, recs, prompts, by_id)
+    refresh_workspace(ds, recs, prompts, by_id, translation)
     ds.agent_dir.mkdir(parents=True, exist_ok=True)
     if (w / "progress.md").is_file():
         shutil.copyfile(w / "progress.md", ds.agent_dir / "progress.md")
