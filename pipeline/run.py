@@ -134,6 +134,39 @@ def stale_texts(ds: Dataset, i18n_full: Dict[str, Any], rows: Dict[str, Any], co
     return out
 
 
+def add_named_guides(ds, base, units):
+    """Дополнить карту страниц разделами, прямо названными в задаче или списке изменений."""
+    titles = []
+    for lang in ds.langs:
+        root = DOCS.docs_root(base, lang)
+        for folder in ds.profile["guide_dirs"]:
+            for page in sorted((root / folder).glob("*.md")):
+                heading = re.search(r"^# (.+)$", read_text(page) or "", re.M)
+                if not heading:
+                    continue
+                title = re.split(r"\s*\{", heading[1])[0].strip()
+                quoted = re.search(r'["«]([^"»]+)["»]', title)
+                title = (quoted[1] if quoted else title).strip().casefold()
+                if len(title) >= 5:
+                    titles.append((title, page.relative_to(root).as_posix()))
+    for unit in units:
+        if unit["decision"]["class_draft"]["value"] == "Д9":
+            continue
+        issue = unit.get("jira") or {}
+        words = "\n".join([issue.get("summary") or "", issue.get("description") or "",
+                           *(e["text"] for e in unit["entries"] if e["_flags"].get("significant"))]).casefold()
+        existing = {c["doc"] for c in unit["doc_candidates"]}
+        for title, page in titles:
+            pattern = r"(?<!\w)" + re.escape(title) + r"(?!\w)"
+            if " " not in title:
+                # Одно слово может быть обычным существительным. Учитываем список, кавычки и явное название раздела.
+                pattern = (r'(?:^\s*[-*•]\s*|["«]|(?:раздел|страниц)\w*\s+)'
+                           + re.escape(title) + r'(?!\w)')
+            if page not in existing and re.search(pattern, words, re.M):
+                unit["doc_candidates"].append({"doc": page, "why": ["название раздела в источнике: " + title]})
+                existing.add(page)
+
+
 def step_classify(ds: Dataset) -> None:
     data = ds.data_dir
     cl = load_json(data / "01_changelog.json")
@@ -151,6 +184,7 @@ def step_classify(ds: Dataset) -> None:
                           i18n_usage=load_json(data / "03_i18n_usage.json"))
 
     base = ds.slot(P.SLOT_DOCS_OLD)
+    add_named_guides(ds, base, units)
     stale = stale_texts(ds, i18n_full, rows, code)
 
     # Д10: версии компонентов
@@ -234,8 +268,16 @@ def step_compare(ds: Dataset) -> None:
         L.append(f"- Скриншотов к проверке: {len(todo)}; картинок, замененных техписом: {len(summary[lang]['reference_images_changed'])}")
         L.append("")
     data = CV.build_data(base, ws, eta, ds.langs)
-    save_text(out_dir / "compare.html", CV.render_page(data, f"Сравнение: релиз {ds.release}"))
-    L.append("Страница сравнения в три колонки (было, пайплайн, техпис): `compare.html`. "
+    from . import provenance
+    records = provenance.write(ds)
+    for lang, files in data.items():
+        for f in files:
+            page = f"docs/MD_{lang}/docs/{f['path']}"
+            f["sources"] = [{"id": r["id"], "task": r["task"], "title": r["title"],
+                             "start": (r["target"] or {}).get("start")}
+                            for r in records if r["page"] == page]
+    save_text(out_dir / "compare.html", CV.render_page(data, f"{ds.profile['title']} · релиз {ds.release}"))
+    L.append("Страница сравнения в три колонки (было, техпис, стало): `compare.html`. "
              "Оценку качества текста ставят техпис и ПМ.\n")
     save_json(out_dir / "compare.json", summary)
     save_text(out_dir / "compare.md", "\n".join(L))

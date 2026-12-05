@@ -1,7 +1,7 @@
 """Команды пайплайна.
 
     python3 -m pipeline collect <набор>    сбор изменений, отбор по правилам, файл проверки review.md
-    python3 -m pipeline agent <набор>      агент: задания, проверка ответов, внесение правок (после проверки review.md)
+    python3 -m pipeline agent <набор>      агент: задания, проверка ответов, внесение правок
     python3 -m pipeline check <набор>      сквозные проверки документации (ссылки, языки, картинки, скриншоты)
     python3 -m pipeline compare <набор>    сравнение результата с документацией техписа
     python3 -m pipeline versions <набор>   показать, какие версии определились
@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import argparse
+import shlex
 import shutil
 import sys
 import time
@@ -22,6 +23,7 @@ from . import agent as AG
 from . import checks as CHK
 from . import confidence as CONF
 from . import draft as DRAFT
+from . import facts, provenance, page_batch
 from . import product as P
 from . import releases as R
 from . import run as RUN
@@ -107,8 +109,6 @@ def cmd_agent(ds: Dataset, args) -> None:
     val = V.parse(text)
     if val["errors"]:
         raise DatasetError("ошибки в файле проверки:\n  " + "\n  ".join(val["errors"]))
-    if not val["reviewed"] and not args.approve:
-        raise DatasetError(f"решения не проверены: откройте {vpath} и поставьте 'Проверено: [x]'")
     units, conf = _review(ds)
     us = units["units"]
     unknown = [u["id"] for u in us if u["id"] not in val["marks"]]
@@ -121,17 +121,29 @@ def cmd_agent(ds: Dataset, args) -> None:
                 "агент не запущен: в проекте лежит документация техписа или результаты сравнения, агент может их прочитать:\n  "
                 + "\n  ".join(exposed) + "\nУберите их из папки проекта на время работы агента (документацию техписа - в любое "
                 "место вне проекта, потом укажите его: compare --reference <папка>).")
-    if args.redo:                                  # с нуля: правки прошлых запусков и их ответы не должны остаться
-        RUN.step_workspace(ds, True)
-        DRAFT.bump_versions(ds, units["component_versions"])
-        shutil.rmtree(AG.workspace(ds) / "answers", ignore_errors=True)
-        (AG.workspace(ds) / "progress.md").unlink(missing_ok=True)
-        shutil.rmtree(ds.agent_dir, ignore_errors=True)
-        log("--redo: рабочая копия документации собрана заново, прошлые ответы агента удалены")
     decided = V.decisions(val, us)
-    res = AG.run(ds, us, conf, decided, load_json(ds.data_dir / "06_docs_index.json"),
-                 load_json(ds.data_dir / "05_stale_texts.json"), dry_run=args.dry_run, cmd=args.cmd, redo=args.redo,
-                 timeout=args.timeout)
+    if not val["reviewed"]:
+        # Explicit exclusions survive unattended runs. Recheck both uncertain and apparently safe tickets.
+        for u in us:
+            uid = u["id"]
+            if val["marks"].get(uid) != "reject" and not facts.foreign(u) and decided[uid] in ("skip", "screens", "rn"):
+                decided[uid] = "agent"
+    facts.apply_results(ds, us, decided, val["marks"])
+    for u in us:
+        if facts.foreign(u):
+            decided[u["id"]] = "skip"
+    with page_batch.page_batch(ds) as staged:
+        if args.redo:                                  # с нуля: правки прошлых запусков и их ответы не должны остаться
+            RUN.step_workspace(staged, True)
+            DRAFT.bump_versions(staged, units["component_versions"])
+            shutil.rmtree(AG.workspace(ds) / "answers", ignore_errors=True)
+            (AG.workspace(ds) / "progress.md").unlink(missing_ok=True)
+            shutil.rmtree(staged.agent_dir, ignore_errors=True)
+            log("--redo: рабочая копия документации собрана заново, прошлые ответы агента удалены")
+        res = AG.run(staged, us, conf, decided, load_json(ds.data_dir / "06_docs_index.json"),
+                     load_json(ds.data_dir / "05_stale_texts.json"), dry_run=args.dry_run, cmd=args.cmd, redo=args.redo,
+                     timeout=args.timeout)
+    provenance.write(ds)
     save_text(ds.agent_dir / "summary.md", AG.summary_md(ds, res, decided))
     counts: dict = {}
     for i in res["items"]:
@@ -158,7 +170,7 @@ def cmd_versions(ds: Dataset, args) -> None:
     print(f"продукт:                         {ds.profile['title']} (knowledge/products/{ds.profile['name']}.json)")
     for slot in (P.SLOT_CODE_OLD, P.SLOT_CODE_NEW, P.SLOT_DOCS_OLD, P.SLOT_DOCS_REFERENCE):
         if ds.has(slot):
-            print(f"  {P.SLOTS[slot].split(',')[0]}: {ds.slot(slot).relative_to(ds.dir)}")
+            print(f"  {P.SLOTS[slot].split(',')[0]}: {ds.rel(ds.slot(slot))}")
     print(f"  файлов Jira: {len(ds.jira_files())}")
     print(f"новый релиз:                     {v['release']}  ({v['release_source']})")
     print(f"дата релиза:                     {v['release_date'] or 'неизвестна'}")
@@ -178,7 +190,19 @@ def cmd_learn(ds: Dataset, args) -> None:
     log(f"база знаний: {ds.knowledge_path} ({'изменений: ' + str(len(changed)) if changed else 'без изменений'})")
 
 
-COMMANDS = {"collect": cmd_collect, "check": cmd_check, "agent": cmd_agent, "compare": cmd_compare, "versions": cmd_versions, "learn": cmd_learn}
+
+def cmd_run(ds, args):
+    cmd_collect(ds, args)
+    if ds.reference_exposed():
+        raise DatasetError("Для запуска нужен каталог результата без эталона.")
+    if not args.dry_run:
+        facts.run(ds, args)
+    if not args.cmd and not AG.agent_cmd(None):
+        args.cmd = shlex.join([sys.executable, str(ds.base / "scripts" / "gpt_agent.py")])
+    cmd_agent(ds, args)
+
+
+COMMANDS = {"run": cmd_run, "facts": facts.run, "collect": cmd_collect, "check": cmd_check, "agent": cmd_agent, "compare": cmd_compare, "versions": cmd_versions, "learn": cmd_learn}
 
 
 def main(argv: Optional[List[str]] = None) -> None:
@@ -194,6 +218,7 @@ def main(argv: Optional[List[str]] = None) -> None:
     ap.add_argument("--cmd", help="agent: команда запуска агента; текст задания подается ей на стандартный ввод")
     ap.add_argument("--reference", help="compare: папка с документацией техписа, если ее нет во входных данных")
     ap.add_argument("--timeout", type=int, default=1800, help="agent: секунд на одно задание")
+    ap.add_argument("--task-id", action="append", help="facts: ID задачи, допускается несколько")
     args = ap.parse_args(argv)
     t0 = time.time()
     try:
@@ -201,7 +226,8 @@ def main(argv: Optional[List[str]] = None) -> None:
         for a in ds.unpacked:
             log(f"распакован архив: {a}")
         ds.run_dir.mkdir(parents=True, exist_ok=True)
-        COMMANDS[args.command](ds, args)
+        with page_batch.run_lock(ds.run_dir):
+            COMMANDS[args.command](ds, args)
     except DatasetError as e:
         print(f"ошибка: {e}", file=sys.stderr)
         raise SystemExit(2)

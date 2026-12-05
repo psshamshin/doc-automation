@@ -18,7 +18,7 @@ from .. import docs as DOCS
 from .. import product as P
 from ..checks import BRAND_RE
 from ..common import load_json, read_text, save_text
-from .tasks import _checks_context, _stale_context, _unit_context, allowed_pages, unit_sources
+from .tasks import allowed_pages, unit_sources
 
 STATUSES = ("done", "unknown")      # unknown: в источниках нет фактов, вывода нет, ничего не вносится
 DECISIONS = ("doc", "rn", "langs", "screens", "skip")
@@ -268,7 +268,13 @@ def verify_answer(ds, u: Dict[str, Any], kind: str, answer: Dict[str, Any], docs
     """
     approx: List[str] = []
     sources, pages = unit_sources(ds, u), allowed_pages(ds, u)
-    printed = _stale_context(ds, u) if u.get("_stale") else _checks_context(ds, u) if u.get("_checks") else _unit_context(ds, u, conf)       # как напечатано в задании
+    # Префиксы, видимые модели, допустимы только для соответствующего источника.
+    strings = u["i18n"]
+    formatted_sources = {"i18n": "\n".join(
+        [f"добавлен [{x['locale']}]: «{x['value']}»" for x in strings["added"]] +
+        [f"удален [{x['locale']}]: «{x['value']}»" for x in strings["removed"]] +
+        [f"изменен [{x['locale']}]: «{x['old']}» -> «{x['new']}»" for x in strings["changed"]]),
+        "changelog": "\n".join(f"[{e['section']}] [{']['.join(e['tags'])}] {e['text']}" for e in u["entries"])}
     known = _norm(" \n ".join(_virtual_text(u, k) for k in VIRTUAL_SOURCES))
 
     def found(quote: str, text: str, code: bool = False) -> bool:
@@ -279,7 +285,7 @@ def verify_answer(ds, u: Dict[str, Any], kind: str, answer: Dict[str, Any], docs
 
     def in_source(src: str, quote: str) -> Optional[bool]:
         if src in VIRTUAL_SOURCES:
-            return found(quote, _virtual_text(u, src)) or bool(printed and found(quote, printed))
+            return found(quote, _virtual_text(u, src)) or bool(found(quote, formatted_sources.get(src, "")))
         if src in sources:
             return found(quote, read_text(sources[src]) or "", code=True)
         if src in pages:
@@ -352,6 +358,8 @@ def verify_answer(ds, u: Dict[str, Any], kind: str, answer: Dict[str, Any], docs
                 probs.append(f"фрагмента find нет на странице дословно: «{_norm(find)[:70]}»")
             elif count > 1:
                 probs.append(f"фрагмент find встречается на странице {count} раза: возьми более длинный фрагмент")
+            elif find in new and new != find and new in text:
+                probs.append("эта вставка уже есть у указанного фрагмента")
             elif find == new:
                 probs.append("новый текст совпадает со старым")
             if len(find) > MAX_FIND_CHARS or len(new.splitlines()) > MAX_EDIT_LINES:
@@ -396,7 +404,7 @@ def verify_answer(ds, u: Dict[str, Any], kind: str, answer: Dict[str, Any], docs
             bad.append(dict(entry, problems=["после сохранения исходного форматирования правка ничего не меняет"]))
             continue
         staged[f] = text.replace(find, new, 1)
-        ops.append({"file": f, "find": find, "replace": new, "what": e["what"]})
+        ops.append({"file": f, "find": find, "replace": new, "what": e["what"], "evidence": e.get("evidence", [])})
     if kind in ("write_doc", "decide", "stale"):             # Ж1: правка RU без той же правки EN не закончена
         done = {o["file"] for o in ops} | {b["file"] for b in bad}
         for f in sorted({o["file"] for o in ops if "/MD_rus/" in o["file"]}):
@@ -430,7 +438,6 @@ def apply_ops(ds, docs: Docs, uid: str, verified: Dict[str, Any]) -> List[Dict[s
     """Вносит проверенные правки в result/ и записывает их в trace.md."""
     for f, text in verified["staged"].items():
         docs.put(f, text)
-    docs.save()
     trace = ds.result_dir / "trace.md"
     t_text = read_text(trace) or ""
     for op in verified["ops"]:

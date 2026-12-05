@@ -23,9 +23,10 @@ from .. import checks as CHK
 from .. import draft as DRAFT
 from .. import product as P
 from .. import validation as V
+from .. import releases
 from ..common import ROOT, load_json, log, read_text, save_json, save_text
 from .tasks import (CHECKS_ID, PROMPTS, checks_unit, STALE_ID, agent_cmd, build_queue, render_task, stale_unit, unit_dir, allowed_pages, unit_sources,
-                    workspace, index_of)
+                    workspace, index_of, page_plan)
 from .verify import _ui_vocabulary, Docs, apply_ops, check_answer, rename_pairs, verify_answer, verify_rn
 
 CMD_TRIES = 3                      # запусков команды агента на одно задание при сбое запуска
@@ -102,6 +103,8 @@ def run(ds, units: List[Dict[str, Any]], conf: Dict[str, Any], decisions: Dict[s
     prev_q = load_json(qpath) if qpath.is_file() else {}
     prev = {i["id"]: i for i in prev_q.get("items", [])}
     docs, final = Docs(ds), dict(decisions)
+    ds._page_plan = page_plan(units, decisions)
+    save_json(ds.agent_dir / "page_plan.json", ds._page_plan)
     queue = build_queue(units, decisions, bool(stale))
     recs: List[Dict[str, Any]] = []
     prompts: Dict[str, str] = {}
@@ -125,7 +128,9 @@ def run(ds, units: List[Dict[str, Any]], conf: Dict[str, Any], decisions: Dict[s
             path.unlink()
         if launch and not path.exists():
             log(f"агент: {rec['id']}")
-            sync_docs(ds)
+            if rec.get("retry_of") or rec["kind"] == "checks":
+                docs.save()
+                sync_docs(ds)
             write_task(ds, rec, prompts, by_id)
             t0 = time.time()
             err = None
@@ -185,7 +190,7 @@ def run(ds, units: List[Dict[str, Any]], conf: Dict[str, Any], decisions: Dict[s
             return
         v = verify_answer(ds, by_id[rec["unit"]], rec["kind"], a, docs, conf, rec["id"])
         ops = apply_ops(ds, docs, rec["unit"], v) if v["ops"] else []
-        rec.update(applied=[{"file": o["file"], "what": o["what"]} for o in ops], approx=v["approx"], notes=v["notes"][:10],
+        rec.update(applied=[{k: o[k] for k in ("file", "what", "find", "replace", "evidence")} for o in ops], approx=v["approx"], notes=v["notes"][:10],
                    renames=[{"unit": rec["unit"], "lang": re.sub(r"^docs/MD_(\w+)/.*$", r"\1", o["file"]), "old": a, "new": b}
                             for o in ops for a, b in rename_pairs(o["find"], o["replace"])])
         if rec["kind"] == "decide" and not v["decision_problems"] and a["status"] == "done":
@@ -230,7 +235,17 @@ def run(ds, units: List[Dict[str, Any]], conf: Dict[str, Any], decisions: Dict[s
             if last["status"] == "prepared":
                 pending_decide = True
             elif last["status"] == "done" and last.get("decision"):
-                final[base["unit"]] = last["decision"]
+                uid = base["unit"]
+                row = by_id[uid].get("_fact", {})
+                final[uid] = last["decision"]
+                if row.get("rn") == "include" and final[uid] in ("screens", "skip"):
+                    final[uid] = "rn"
+                elif row.get("rn") == "review" and final[uid] in ("doc", "langs", "rn"):
+                    row["rn"] = "include"
+
+    for uid, unit in by_id.items():
+        if final.get(uid) == "agent" and unit.get("_fact", {}).get("rn") == "include" and not pending_decide:
+            final[uid] = "rn"
 
     # --- решение агента «править документацию»: задание на правку создается сразу, а не при следующем запуске
     for u in units:
@@ -241,6 +256,7 @@ def run(ds, units: List[Dict[str, Any]], conf: Dict[str, Any], decisions: Dict[s
             recs += attempt(base)
 
     # --- проверки документации после всех правок: исправляется то, что появилось в этом релизе или лежит на правленных страницах
+    docs.save()
     touched = {re.sub(r"^docs/MD_\w+/docs/", "", a["file"]) for r in recs for a in r["applied"] if a["file"].startswith("docs/")}
     if not pending_decide and any(r["kind"] in ("write_doc", "stale") for r in recs):
         renames = [x for r in recs if r["kind"] != "checks" for x in r.get("renames", [])]
@@ -271,6 +287,8 @@ def run(ds, units: List[Dict[str, Any]], conf: Dict[str, Any], decisions: Dict[s
                     recs.append(prev[i])
                     prompts[i] = read_text(w / "tasks" / f"{i}.md") or ""      # задание прошлого запуска: заново его не строим
 
+    docs.save()
+
     # --- release notes: после решений по всем спорным задачам
     rn_lines: Dict[str, Dict[str, str]] = {}
     rn_skipped: Dict[str, str] = {}
@@ -285,11 +303,11 @@ def run(ds, units: List[Dict[str, Any]], conf: Dict[str, Any], decisions: Dict[s
         if rec["status"] == "rejected" or a is None:
             return
         expected = [u["id"] for u in units if final.get(u["id"]) in ("doc", "rn", "langs")
+                    and u.get("_fact", {}).get("rn", "include") == "include"
                     and u["id"] not in rn_lines and u["id"] not in rn_skipped]
         v = verify_rn(a, expected)
         rn_lines.update(v["lines"])
         rn_skipped.update(v["skipped"])
-        DRAFT.write_release_notes(ds, units, final, index, rn_lines)
         what = "файлы RU и EN собраны кодом"
         if rn_skipped:
             what += "; без строки по решению агента: " + "; ".join(f"{u} ({why[:80]})" for u, why in rn_skipped.items())
@@ -302,6 +320,30 @@ def run(ds, units: List[Dict[str, Any]], conf: Dict[str, Any], decisions: Dict[s
 
     for base in [b for b in queue if b["kind"] == "release_notes"]:
         recs += attempt(base, rn=True)
+
+    wrote_notes = any(r["kind"] == "release_notes" and r["applied"] for r in recs)
+    if wrote_notes:
+        DRAFT.write_release_notes(ds, units, final, index, rn_lines)
+
+    else:
+        # Earlier runs may already have replaced the historical file. Restore it
+        # from the old snapshot without regenerating notes while tickets are pending.
+        for lang in ds.langs:
+            target = ds.result_dir / f"MD_{lang}/docs" / P.RELEASE_NOTES_DIR / ds.versions["release_notes_file"]
+            if (releases.parse_release_notes(read_text(target) or "") or {}).get("version") == ds.release:
+                DRAFT.preserve_previous_note(ds, lang, target)
+
+    pages = {}
+    for record in recs:
+        for op in record["applied"]:
+            if op.get("file", "").startswith("docs/"):
+                pages.setdefault(op["file"], []).append({"task": record["unit"], **op})
+    if wrote_notes:
+        for lang in ds.langs:
+            page = f"docs/MD_{lang}/docs/{P.RELEASE_NOTES_DIR}/{ds.versions['release_notes_file']}"
+            field = {"rus": "ru", "eng": "en"}[lang]
+            pages[page] = [{"task": uid, "what": row[field]} for uid, row in rn_lines.items()]
+    save_json(ds.agent_dir / "page_changes.json", pages)
 
     for r in recs:
         if r["id"] in seconds:
@@ -317,6 +359,8 @@ def run(ds, units: List[Dict[str, Any]], conf: Dict[str, Any], decisions: Dict[s
     ds.agent_dir.mkdir(parents=True, exist_ok=True)
     if (w / "progress.md").is_file():
         shutil.copyfile(w / "progress.md", ds.agent_dir / "progress.md")
+    if wrote_notes:
+        save_json(ds.agent_dir / "release_lines.json", rn_lines)
     save_json(qpath, {"command": command, "launched": launch, "built_at": time.time(), "items": recs})
     save_json(ds.agent_dir / "final_decisions.json", final)
     return {"items": recs, "final": final, "launched": launch, "command": command}

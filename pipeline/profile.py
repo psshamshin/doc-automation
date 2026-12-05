@@ -66,8 +66,8 @@ def rules_for(base: Path, name: str = DEFAULT) -> Dict[str, Any]:
 
 
 def app_package_json(profile: Dict[str, Any]) -> str:
-    return f"{profile['app_dir']}/package.json"
+    return profile.get("package_json") or f"{profile['app_dir']}/package.json"
 
 
 def app_changelog(profile: Dict[str, Any]) -> str:
-    return f"{profile['app_dir']}/CHANGELOG.md"
+    return profile.get("changelog") or f"{profile['app_dir']}/CHANGELOG.md"
