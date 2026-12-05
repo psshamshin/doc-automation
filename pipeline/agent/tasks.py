@@ -20,7 +20,7 @@ from .. import draft as DRAFT
 from .. import product as P
 from .. import validation as V
 from .. import sections
-from ..common import ROOT, load_json, read_text, save_text
+from ..common import ROOT, load_json, read_text, save_text, semver_key
 
 PROMPTS = ROOT / "agent" / "prompts"
 STALE_ID = "STALE"              # условная "задача" для проверки устаревших названий по всему релизу
@@ -605,7 +605,7 @@ def _release_notes_context(ds, units: Dict[str, Any], decisions: Dict[str, str])
         L += [f"### {uid} ({state})", ""]
         if uid in groups:
             L.append("- Same action, source IDs: " + ", ".join(groups[uid]))
-        if fact and fact.get("claim"):
+        if fact and fact.get("claim") and uid not in groups:
             L += ["- Проверенный вывод для release notes: " + fact["claim"], "- Основание: " + fact["quote"]]
         if u.get("_decision_summary"):
             L += ["- Проверка задачи по исходникам: " + u["_decision_summary"]]
@@ -615,8 +615,14 @@ def _release_notes_context(ds, units: Dict[str, Any], decisions: Dict[str, str])
         title = DRAFT.jira_title(u)
         if title:
             L.append(f"- название задачи (внутреннее, не для пользователя): {title}")
-        sig = [e for e in u["entries"] if e["_flags"].get("significant")] or u["entries"]
-        L += [f"- запись разработчиков [{e['section']}]: {e['text'].strip()}" for e in sig[:10]]
+        entries = [(key, e) for key in (uid, *groups.get(uid, [])) for e in units[key]["entries"]]
+        significant = [(key, e) for key, e in entries if e["_flags"].get("significant")] or entries
+        if uid in groups:
+            significant.sort(key=lambda item: semver_key(item[1]["version"]), reverse=True)
+            L.append("- Источники всей группы. При смене поведения учитывай самую новую версию:")
+            L += [f"  - {e['version']} {key}: {e['text'].strip()}" for key, e in significant[:10]]
+        else:
+            L += [f"- запись разработчиков [{e['section']}]: {e['text'].strip()}" for _, e in significant[:10]]
         labels = [r["value"] for r in u["i18n"]["added"] if r["locale"] == "en"]
         labels += [r["new"] for r in u["i18n"]["changed"] if r["locale"] == "en"]
         if labels:
