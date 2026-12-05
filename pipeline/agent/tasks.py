@@ -53,6 +53,26 @@ def kinds_for(decision: str) -> List[str]:
     return {"agent": ["decide"], "doc": ["write_doc"], "langs": ["write_doc"]}.get(decision, [])
 
 
+def page_plan(units, decisions):
+    """Keep every ticket, including unresolved tickets with no candidate page."""
+    tickets, pages = {}, {}
+    for unit in units:
+        uid = unit["id"]
+        fact = unit.get("_fact", {})
+        paths = list(dict.fromkeys(c["doc"] for c in unit.get("doc_candidates", [])))
+        if fact.get("page") and fact["page"] not in paths:
+            paths.append(fact["page"])
+        tickets[uid] = {"decision": decisions.get(uid, "skip"), "claim": fact.get("claim", ""),
+                        "quote": fact.get("quote", ""), "anchor": fact.get("anchor", ""),
+                        "entries": [{"id": e["id"], "text": e["text"], "line_start": e.get("line_start"),
+                                     "line_end": e.get("line_end")} for e in unit["entries"]],
+                        "candidate_pages": paths}
+        if decisions.get(uid) in ("agent", "doc", "langs"):
+            for path in paths:
+                pages.setdefault(path, []).append(uid)
+    return {"tickets": tickets, "pages": pages}
+
+
 def build_queue(units: List[Dict[str, Any]], decisions: Dict[str, str], stale: bool) -> List[Dict[str, Any]]:
     items = [{"id": f"{unit_dir(u['id'])}__{k}", "unit": u["id"], "kind": k}
              for u in units for k in kinds_for(decisions.get(u["id"], "skip"))]
@@ -368,6 +388,13 @@ def _unit_context(ds, u: Dict[str, Any], conf: Dict[str, Any]) -> str:
     fact = u.get("_fact", {})
     if fact.get("anchor"):
         L += [f"Проверенное место: {fact['page']}", fact["anchor"], fact.get("reason", ""), ""]
+    plan = getattr(ds, "_page_plan", {})
+    if fact.get("page"):
+        related = [key for key in plan.get("pages", {}).get(fact["page"], [])
+                   if key != u["id"] and plan["tickets"][key]["claim"]]
+        if related:
+            L += ["Другие задачи на этой странице. Их правки готовятся отдельно:"]
+            L += [f"- {key}: {plan['tickets'][key]['claim']}" for key in related[:5]]
     flags = conf.get(u["id"], {}).get("flags", [])
     if flags:
         L += ["Основание для проверки:", ""] + [f"- {f['rule']}: {f['text']}" for f in flags] + [""]

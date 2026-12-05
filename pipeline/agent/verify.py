@@ -358,6 +358,8 @@ def verify_answer(ds, u: Dict[str, Any], kind: str, answer: Dict[str, Any], docs
                 probs.append(f"фрагмента find нет на странице дословно: «{_norm(find)[:70]}»")
             elif count > 1:
                 probs.append(f"фрагмент find встречается на странице {count} раза: возьми более длинный фрагмент")
+            elif find in new and new != find and new in text:
+                probs.append("эта вставка уже есть у указанного фрагмента")
             elif find == new:
                 probs.append("новый текст совпадает со старым")
             if len(find) > MAX_FIND_CHARS or len(new.splitlines()) > MAX_EDIT_LINES:
@@ -436,7 +438,6 @@ def apply_ops(ds, docs: Docs, uid: str, verified: Dict[str, Any]) -> List[Dict[s
     """Вносит проверенные правки в result/ и записывает их в trace.md."""
     for f, text in verified["staged"].items():
         docs.put(f, text)
-    docs.save()
     trace = ds.result_dir / "trace.md"
     t_text = read_text(trace) or ""
     for op in verified["ops"]:

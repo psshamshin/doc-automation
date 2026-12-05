@@ -246,11 +246,11 @@ class Dataset:
 
     @property
     def result_dir(self) -> Path:
-        return self.run_dir / P.OUT_RESULT
+        return getattr(self, "_output_root", self.run_dir) / P.OUT_RESULT
 
     @property
     def agent_dir(self) -> Path:
-        return self.run_dir / P.OUT_AGENT
+        return getattr(self, "_output_root", self.run_dir) / P.OUT_AGENT
 
     def rel(self, p) -> str:
         """Путь относительно проекта: результаты не зависят от того, где лежит проект."""

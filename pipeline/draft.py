@@ -12,6 +12,8 @@ from typing import Any, Dict, List, Optional
 
 from . import docs as DOCS
 from . import product as P
+from . import releases
+from .layout import DatasetError
 from .common import read_text, save_text
 
 
@@ -134,6 +136,48 @@ def bump_versions(ds, component_versions: List[Dict[str, Any]]) -> List[Dict[str
 
 # ---------------------------------------------------------------- release notes
 
+def preserve_previous_note(ds, lang, target):
+    """Recover the original even when an older pipeline already reused this filename."""
+    old_root = ds.slot(P.SLOT_DOCS_OLD)
+    source = DOCS.docs_root(old_root, lang) / P.RELEASE_NOTES_DIR / target.name
+    original = read_text(source)
+    current = read_text(target)
+    if current and current != original:
+        current_info = releases.parse_release_notes(current) or {}
+        if current_info.get("version") != ds.release:
+            raise DatasetError(f"Файл {target} содержит другую запись. Исходный текст сохранен.")
+    if original is None:
+        return None
+    info = releases.parse_release_notes(original) or {}
+    version = info.get("version")
+    # Some first-release templates carry a placeholder version. Use two independent
+    # old-release identifiers before correcting it, and only for a single historical note.
+    build = DOCS.ci_variables(old_root).get("BUILD_MARK")
+    known = releases.find_by_ui(releases.load_knowledge(ds.knowledge_path), ds.versions["ui_old"], ds.profile["name"])
+    if (build and known and known["release"] == build and
+            len(list(source.parent.glob("*.md"))) == 1 and version and version != build):
+        original = releases.RN_HEADER_RE.sub(lambda m: m.group().replace("[" + version + "]", "[" + build + "]"), original, count=1)
+        version = build
+    name = releases.release_notes_filename(version) if version else "history-" + target.name
+    if name == target.name:
+        name = "history-" + target.name
+    archive = target.with_name(name)
+    previous = read_text(archive)
+    if previous is not None and previous != original:
+        raise DatasetError(f"В {archive} уже хранится другая запись. Обе версии оставлены без изменений.")
+    if previous is None:
+        save_text(archive, original)
+    pages = target.parent / ".pages"
+    nav = read_text(pages)
+    if nav is not None:
+        def item(filename):
+            return r"^([ \t]*-[ \t]+)" + re.escape(filename) + r"[ \t]*$"
+        existing = re.search(item(target.name), nav, re.M)
+        if existing and not re.search(item(name), nav, re.M):
+            save_text(pages, nav[:existing.end()] + "\n" + existing.group(1) + name + nav[existing.end():])
+    return name
+
+
 def write_release_notes(ds, units: List[Dict[str, Any]], decisions: Dict[str, str], index: Dict[str, Any],
                         lines: Dict[str, Dict[str, str]]) -> List[str]:
     """Собирает файлы release notes RU и EN. lines: задача -> {ru, en, section}.
@@ -148,7 +192,11 @@ def write_release_notes(ds, units: List[Dict[str, Any]], decisions: Dict[str, st
     for lang in ds.langs:
         root = DOCS.workspace_root(ds.result_dir, lang) / P.RELEASE_NOTES_DIR
         target = root / v["release_notes_file"]
-        prev = read_text(root / v["previous_release_notes_file"]) if v["previous_release_notes_file"] else None
+        history = preserve_previous_note(ds, lang, target)
+        previous_name = v["previous_release_notes_file"]
+        if history and previous_name == target.name:
+            previous_name = history
+        prev = read_text(root / previous_name) if previous_name else None
         # названия страниц - по рабочей копии: правки этого релиза могли переименовать раздел
         cur = {l: {"files": [{"path": str(p.relative_to(DOCS.workspace_root(ds.result_dir, l))),
                               "headings": [{"level": 1, "text": h} for h in _h1(p)]}

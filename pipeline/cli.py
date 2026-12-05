@@ -23,7 +23,7 @@ from . import agent as AG
 from . import checks as CHK
 from . import confidence as CONF
 from . import draft as DRAFT
-from . import facts, provenance
+from . import facts, provenance, page_batch
 from . import product as P
 from . import releases as R
 from . import run as RUN
@@ -121,13 +121,6 @@ def cmd_agent(ds: Dataset, args) -> None:
                 "агент не запущен: в проекте лежит документация техписа или результаты сравнения, агент может их прочитать:\n  "
                 + "\n  ".join(exposed) + "\nУберите их из папки проекта на время работы агента (документацию техписа - в любое "
                 "место вне проекта, потом укажите его: compare --reference <папка>).")
-    if args.redo:                                  # с нуля: правки прошлых запусков и их ответы не должны остаться
-        RUN.step_workspace(ds, True)
-        DRAFT.bump_versions(ds, units["component_versions"])
-        shutil.rmtree(AG.workspace(ds) / "answers", ignore_errors=True)
-        (AG.workspace(ds) / "progress.md").unlink(missing_ok=True)
-        shutil.rmtree(ds.agent_dir, ignore_errors=True)
-        log("--redo: рабочая копия документации собрана заново, прошлые ответы агента удалены")
     decided = V.decisions(val, us)
     if not val["reviewed"]:
         # Explicit exclusions survive unattended runs. Recheck both uncertain and apparently safe tickets.
@@ -139,9 +132,17 @@ def cmd_agent(ds: Dataset, args) -> None:
     for u in us:
         if facts.foreign(u):
             decided[u["id"]] = "skip"
-    res = AG.run(ds, us, conf, decided, load_json(ds.data_dir / "06_docs_index.json"),
-                 load_json(ds.data_dir / "05_stale_texts.json"), dry_run=args.dry_run, cmd=args.cmd, redo=args.redo,
-                 timeout=args.timeout)
+    with page_batch.page_batch(ds) as staged:
+        if args.redo:                                  # с нуля: правки прошлых запусков и их ответы не должны остаться
+            RUN.step_workspace(staged, True)
+            DRAFT.bump_versions(staged, units["component_versions"])
+            shutil.rmtree(AG.workspace(ds) / "answers", ignore_errors=True)
+            (AG.workspace(ds) / "progress.md").unlink(missing_ok=True)
+            shutil.rmtree(staged.agent_dir, ignore_errors=True)
+            log("--redo: рабочая копия документации собрана заново, прошлые ответы агента удалены")
+        res = AG.run(staged, us, conf, decided, load_json(ds.data_dir / "06_docs_index.json"),
+                     load_json(ds.data_dir / "05_stale_texts.json"), dry_run=args.dry_run, cmd=args.cmd, redo=args.redo,
+                     timeout=args.timeout)
     provenance.write(ds)
     save_text(ds.agent_dir / "summary.md", AG.summary_md(ds, res, decided))
     counts: dict = {}
@@ -225,7 +226,8 @@ def main(argv: Optional[List[str]] = None) -> None:
         for a in ds.unpacked:
             log(f"распакован архив: {a}")
         ds.run_dir.mkdir(parents=True, exist_ok=True)
-        COMMANDS[args.command](ds, args)
+        with page_batch.run_lock(ds.run_dir):
+            COMMANDS[args.command](ds, args)
     except DatasetError as e:
         print(f"ошибка: {e}", file=sys.stderr)
         raise SystemExit(2)

@@ -5,7 +5,7 @@ from functools import lru_cache
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import changelog, product, profile, validation
+from . import changelog, docs, product, profile, validation, releases
 from .common import load_json, save_json, save_text
 
 
@@ -117,7 +117,7 @@ def build(ds):
                     ref = exact(new / name, op["label"], "Перевод интерфейса")
                     if ref:
                         records[-1]["refs"].append(ref)
-    releases = optional(ds.agent_dir / "release_lines.json", {})
+    release_lines = optional(ds.agent_dir / "release_lines.json", {})
     # Older runs lack release_lines.json. Keep only lines actually present in the rendered notes.
     if not (ds.agent_dir / "release_lines.json").exists():
         for path in sorted((workspace / "answers").glob("release_notes*.json")):
@@ -127,8 +127,8 @@ def build(ds):
                 continue
             for row in answer.get("lines", []) if isinstance(answer, dict) else []:
                 if isinstance(row, dict) and row.get("task"):
-                    releases[row["task"]] = row
-    for uid, row in releases.items():
+                    release_lines[row["task"]] = row
+    for uid, row in release_lines.items():
         for lang, field in (("rus","ru"),("eng","en")):
             page = f"docs/MD_{lang}/docs/{product.RELEASE_NOTES_DIR}/{ds.versions['release_notes_file']}"
             target = ds.result_dir / page[5:]
@@ -160,6 +160,35 @@ def build(ds):
         hits = [n for n, text in enumerate(lines(target), 1) if op["variable"] in text and op["new"] in text]
         if len(hits) == 1:
             records[-1]["target"] = location(target, hits[0], hits[0], "Результат")
+    for lang in ds.langs:
+        folder = product.RELEASE_NOTES_DIR
+        old_root = ds.slot(product.SLOT_DOCS_OLD)
+        name = ds.versions["release_notes_file"]
+        old_notes = docs.docs_root(old_root, lang) / folder
+        previous = old_notes / name
+        old_info = releases.parse_release_notes("\n".join(lines(previous)))
+        if not old_info:
+            continue
+        result = ds.result_dir / f"MD_{lang}/docs" / folder
+        for archive in sorted(result.glob("*.md")):
+            if archive.name == name or (old_notes / archive.name).exists():
+                continue
+            if not lines(archive) or lines(archive)[1:] != lines(previous)[1:]:
+                continue
+            add("История релизов", f"docs/MD_{lang}/docs/{folder}/{archive.name}",
+                f"Сохранена предыдущая запись из {name}", [], archive, lines(archive)[0])
+            records[-1]["refs"].append(location(previous, 1, len(lines(previous)), "Предыдущая запись"))
+            build_file = old_root / ".gitlab-ci.yml"
+            for n, line in enumerate(lines(build_file), 1):
+                if line.strip().startswith("BUILD_MARK:"):
+                    records[-1]["refs"].append(location(build_file, n, n, "Версия сборки документации"))
+                    break
+            nav = result / ".pages"
+            added = [line for line in lines(nav) if line.strip() == "- " + archive.name]
+            if len(added) == 1:
+                add("История релизов", f"docs/MD_{lang}/docs/{folder}/.pages",
+                    "Добавлена ссылка на предыдущий выпуск", [], nav, added[0])
+                records[-1]["refs"].append(location(archive, 1, 1, "Предыдущий выпуск"))
     return records
 
 
