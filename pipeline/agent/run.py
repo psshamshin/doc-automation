@@ -236,6 +236,7 @@ def run(ds, units: List[Dict[str, Any]], conf: Dict[str, Any], decisions: Dict[s
                 pending_decide = True
             elif last["status"] == "done" and last.get("decision"):
                 uid = base["unit"]
+                by_id[uid]["_decision_summary"] = last.get("summary", "")
                 row = by_id[uid].get("_fact", {})
                 final[uid] = last["decision"]
                 if row.get("rn") == "include" and final[uid] in ("screens", "skip"):

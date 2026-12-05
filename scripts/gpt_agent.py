@@ -36,6 +36,10 @@ def main():
                    "Для цитаты changelog бери только текст записи, без добавленных меток раздела и тегов. Сводные счетчики в заголовке задания не цитируй как код. Для каждого вывода достаточно одной точной подтверждающей цитаты, если она однозначна. "
                    "Сохраняй доказательства отдельно для каждой задачи. Верни один JSON-объект с ключами ID заданий, "
                    "значения - отдельные ответы по схеме. Не записывай файлы.\n")
+    if kind == "write_doc" and "Страница редактирования:" in task:
+        instruction += ("Редактируй раздел для всех переданных задач за один проход. Верни правки RU и EN "
+                        "для каждой задачи; у разных задач выбирай непересекающиеся фрагменты. "
+                        "Новую операцию можно описать отдельным подразделом. Сохраняй условия проверенного факта.\n")
     cache = Path(".gpt-cache")
     cache.mkdir(exist_ok=True)
     prefix = MODEL + instruction + rules
@@ -48,6 +52,7 @@ def main():
         if original.is_file():
             task += "\nПредыдущий ответ для исправления:\n" + original.read_text()
     first = read_packet(task)
+    page = re.search(r"^Страница редактирования: (.+)$", task, re.M)
     current = cache_file(first)
     if not current.is_file():
         packets = {name: first}
@@ -56,10 +61,12 @@ def main():
                 if path.stem <= name or (Path("answers") / (path.stem + ".json")).exists():
                     continue
                 packet = read_packet(path.read_text())
+                if page and page.group(0) not in packet.splitlines():
+                    continue
                 if cache_file(packet).exists():
                     continue
                 if sum(map(len, packets.values())) + len(packet) > 65000:
-                    break
+                    continue
                 packets[path.stem] = packet
                 if len(packets) == BATCH_SIZE:
                     break
@@ -70,6 +77,7 @@ def main():
             if kind == "release_notes":
                 fields = {k: {"type": "string"} for k in ("task", "section", "ru", "en")}
                 fields["category"] = {"type": "string", "enum": ["new", "change", "fix"]}
+                fields["also_tasks"] = {"type": "array", "items": {"type": "string"}}
                 row = {"type": "object", "properties": fields, "required": list(fields), "additionalProperties": False}
                 schema = {"type": "object", "properties": {"lines": {"type": "array", "items": row}},
                           "required": ["lines"], "additionalProperties": False}

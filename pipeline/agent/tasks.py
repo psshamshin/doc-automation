@@ -19,6 +19,7 @@ from .. import docs as DOCS
 from .. import draft as DRAFT
 from .. import product as P
 from .. import validation as V
+from .. import sections
 from ..common import ROOT, load_json, read_text, save_text
 
 PROMPTS = ROOT / "agent" / "prompts"
@@ -383,18 +384,45 @@ def _sources_block(ds, u: Dict[str, Any]) -> List[str]:
     return L
 
 
+def editor_context(ds, unit):
+    fact = unit.get("_fact", {})
+    page = fact.get("page")
+    if not page or fact.get("rn") != "include" or page not in {c["doc"] for c in unit["doc_candidates"]}:
+        return None
+    evidence = fact.get("quote", "")
+    sources = {"changelog": "\n".join(e["text"] for e in unit["entries"]),
+               "jira": "\n".join(str(v or "") for v in (unit.get("jira") or {}).values())}
+    source = next((name for name, text in sources.items() if evidence and evidence in text), None)
+    if source is None:
+        return None  # Code-only proof needs the full task packet and patch paths.
+    query = sections.terms(fact["claim"] + " " + fact.get("reason", ""))
+    body = [f"Подтвержденное изменение: {fact['claim']}", f"Основание ({source}): {evidence}",
+            fact.get("reason", ""), unit.get("_decision_summary", "")]
+    preferred = []
+    for lang in ds.langs:
+        path = f"docs/MD_{lang}/docs/{page}"
+        content = read_text(ds.result_dir / Path(path).relative_to("docs"))
+        if content is None:
+            continue
+        parts = sections.passages(content, query, anchor=fact.get("anchor", ""), preferred=preferred)
+        if not preferred:
+            preferred = [part["number"] for _, part in parts]
+        body.append(f"Фрагменты {path}:")
+        for _, part in parts:
+            body.extend([part["heading"], part["text"]])
+    return f"Страница редактирования: {page} (раздел {preferred[:1]})\n" + "\n".join(body)
+
+
 def _unit_context(ds, u: Dict[str, Any], conf: Dict[str, Any]) -> str:
     L = [f"## Задача {u['id']}", "", f"Решение правил: {V.rule_text(u)}.", ""]
     fact = u.get("_fact", {})
+    if fact.get("claim"):
+        L += ["Проверенный факт (сохраняй все условия):", fact["claim"],
+              "Дословное основание:", fact.get("quote", ""), fact.get("reason", "")]
     if fact.get("anchor"):
-        L += [f"Проверенное место: {fact['page']}", fact["anchor"], fact.get("reason", ""), ""]
-    plan = getattr(ds, "_page_plan", {})
-    if fact.get("page"):
-        related = [key for key in plan.get("pages", {}).get(fact["page"], [])
-                   if key != u["id"] and plan["tickets"][key]["claim"]]
-        if related:
-            L += ["Другие задачи на этой странице. Их правки готовятся отдельно:"]
-            L += [f"- {key}: {plan['tickets'][key]['claim']}" for key in related[:5]]
+        L += [f"Проверенное место: {fact['page']}", fact["anchor"], ""]
+    if u.get("_decision_summary"):
+        L += ["Решение по задаче:", u["_decision_summary"]]
     flags = conf.get(u["id"], {}).get("flags", [])
     if flags:
         L += ["Основание для проверки:", ""] + [f"- {f['rule']}: {f['text']}" for f in flags] + [""]
@@ -439,24 +467,17 @@ def _unit_context(ds, u: Dict[str, Any], conf: Dict[str, Any]) -> str:
             source = f"sources/{unit_dir(u['id'])}/patches/{Path(f['patch']).name}"
             L += ["", f"Измененные элементы интерфейса из {source}:", *rendered[:18]]
     query = " ".join([e["text"] for e in u["entries"]] + [(u.get("jira") or {}).get("description") or ""])
-    terms = set(re.findall(r"[^\W_]{4,}", query.casefold()))
-    for page in unit_pages(ds, u):
-        lines = (read_text(ds.result_dir / Path(page).relative_to("docs")) or "").splitlines()
-        def relevance(i):
-            words = set(re.findall(r"[^\W_]{4,}", lines[i].casefold()))
-            return len(words & terms) / max(1, len(words)) ** 0.5
-        ranked = sorted((i for i in range(len(lines)) if 5 <= len(lines[i]) <= 550),
-                        key=lambda i: (-relevance(i), i))
-        anchors = [0]
-        for i in ranked:
-            if len(anchors) == 3 or relevance(i) == 0:
-                break
-            if all(abs(i - j) > 2 for j in anchors):
-                anchors.append(i)
-        L += ["", f"Фрагменты {page} (цитируй текст без номера строки):"]
-        for i in sorted({n for anchor in anchors for n in range(max(0, anchor-1), min(len(lines), anchor+2))}):
-            if lines[i].strip():
-                L.append(f"{i+1}: {lines[i][:650]}")
+    query_terms = sections.terms(query + " " + u.get("_fact", {}).get("claim", ""))
+    selected = u.get("_fact", {}).get("page")
+    pages = unit_pages(ds, u)
+    if selected:
+        pages = [p for p in pages if p.split("/docs/", 1)[-1] == selected] or pages
+    for page in pages:
+        content = read_text(ds.result_dir / Path(page).relative_to("docs")) or ""
+        parts = sections.passages(content, query_terms)
+        L.append(f"Фрагменты {page}:")
+        for _, part in parts:
+            L.extend([part["heading"], part["text"]])
     return "\n".join(L)
 
 
@@ -590,7 +611,8 @@ def render_task(ds, item: Dict[str, Any], units_by_id: Dict[str, Any], conf: Dic
     elif item["kind"] == "checks":
         body = _checks_context(ds, units_by_id[CHECKS_ID])
     else:
-        body = _unit_context(ds, units_by_id[item["unit"]], conf)
+        unit = units_by_id[item["unit"]]
+        body = (editor_context(ds, unit) if item["kind"] == "write_doc" else None) or _unit_context(ds, unit, conf)
     retry = ""
     if item.get("retry_of"):
         retry = ("\n## Повторная попытка\n\nЧасть первого ответа не принята; принятое уже внесено, повторять его "
