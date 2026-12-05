@@ -60,10 +60,9 @@ class AgentCase(Workdir):
 
 
 class WorkspaceTest(AgentCase):
-    def test_refuses_until_reviewed(self):
-        with self.assertRaises(SystemExit):
-            self.cli("agent")
-        self.assertFalse(self.ws.exists())
+    def test_unreviewed_run_prepares_tasks(self):
+        self.cli("agent")
+        self.assertTrue((self.ws / "tasks").is_dir())
 
     def test_workspace_holds_only_what_tasks_need(self):
         self.start(**{"GUI-103": 2})

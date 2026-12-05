@@ -185,7 +185,7 @@ def run(ds, units: List[Dict[str, Any]], conf: Dict[str, Any], decisions: Dict[s
             return
         v = verify_answer(ds, by_id[rec["unit"]], rec["kind"], a, docs, conf, rec["id"])
         ops = apply_ops(ds, docs, rec["unit"], v) if v["ops"] else []
-        rec.update(applied=[{"file": o["file"], "what": o["what"]} for o in ops], approx=v["approx"], notes=v["notes"][:10],
+        rec.update(applied=[{k: o[k] for k in ("file", "what", "find", "replace", "evidence")} for o in ops], approx=v["approx"], notes=v["notes"][:10],
                    renames=[{"unit": rec["unit"], "lang": re.sub(r"^docs/MD_(\w+)/.*$", r"\1", o["file"]), "old": a, "new": b}
                             for o in ops for a, b in rename_pairs(o["find"], o["replace"])])
         if rec["kind"] == "decide" and not v["decision_problems"] and a["status"] == "done":
@@ -230,7 +230,17 @@ def run(ds, units: List[Dict[str, Any]], conf: Dict[str, Any], decisions: Dict[s
             if last["status"] == "prepared":
                 pending_decide = True
             elif last["status"] == "done" and last.get("decision"):
-                final[base["unit"]] = last["decision"]
+                uid = base["unit"]
+                row = by_id[uid].get("_fact", {})
+                final[uid] = last["decision"]
+                if row.get("rn") == "include" and final[uid] in ("screens", "skip"):
+                    final[uid] = "rn"
+                elif row.get("rn") == "review" and final[uid] in ("doc", "langs", "rn"):
+                    row["rn"] = "include"
+
+    for uid, unit in by_id.items():
+        if final.get(uid) == "agent" and unit.get("_fact", {}).get("rn") == "include" and not pending_decide:
+            final[uid] = "rn"
 
     # --- решение агента «править документацию»: задание на правку создается сразу, а не при следующем запуске
     for u in units:
@@ -318,6 +328,7 @@ def run(ds, units: List[Dict[str, Any]], conf: Dict[str, Any], decisions: Dict[s
     ds.agent_dir.mkdir(parents=True, exist_ok=True)
     if (w / "progress.md").is_file():
         shutil.copyfile(w / "progress.md", ds.agent_dir / "progress.md")
+    save_json(ds.agent_dir / "release_lines.json", rn_lines)
     save_json(qpath, {"command": command, "launched": launch, "built_at": time.time(), "items": recs})
     save_json(ds.agent_dir / "final_decisions.json", final)
     return {"items": recs, "final": final, "launched": launch, "command": command}

@@ -374,7 +374,7 @@ def apply_auto_names(ds, docs, findings: List[Dict[str, Any]]) -> List[Dict[str,
         new, n = re.subn("(" + q + ")" + re.escape(x["target"]) + "(" + q + ")", lambda m: m.group(1) + x["auto"] + m.group(2), text)
         if n:
             docs.put(f, new)
-            done.append({"file": f, "what": f"«{x['target']}» -> «{x['auto']}» (текст интерфейса, упоминаний: {n})"})
+            done.append({"file": f, "label": x["auto"], "what": f"«{x['target']}» -> «{x['auto']}» (текст интерфейса, упоминаний: {n})"})
     docs.save()
     return done
 

@@ -110,8 +110,9 @@ class Dataset:
         self.unpacked = unpack_archives(self.dir)
         ov = self.dir / P.DATASET_FILE
         self.overrides: Dict[str, Any] = load_json(ov) if ov.is_file() else {}
+        self._roots = find_roots(self.dir)
         try:
-            self.profile: Dict[str, Any] = PROF.choose(self.base, self.overrides, find_roots(self.dir)["docs"])
+            self.profile: Dict[str, Any] = PROF.choose(self.base, self.overrides, self._roots["docs"])
         except PROF.ProfileError as e:
             raise DatasetError(str(e))
         self.rules: Dict[str, Any] = PROF.apply(load_json(self.base / P.RULES_FILE), self.profile)
@@ -135,7 +136,7 @@ class Dataset:
         has_archives = any(p.is_file() and p.name.lower().endswith(P.ARCHIVE_SUFFIXES) for p in inbox.iterdir())
         subs = [p for p in sorted(inbox.iterdir()) if p.is_dir() and not p.name.startswith((".", "_"))]
         direct = has_archives or any(is_code_root(s) or (s / P.DOCS_MARKER).is_dir() for s in subs)
-        if direct:
+        if direct or (inbox / P.DATASET_FILE).is_file():
             return inbox
         if len(subs) == 1:
             return subs[0]
@@ -145,7 +146,21 @@ class Dataset:
 
     def _assign_roles(self) -> Dict[str, Optional[Path]]:
         """Что из найденного старое, а что новое, решают версии внутри данных, а не имена папок."""
-        found = find_roots(self.dir)
+        explicit = self.overrides.get("snapshots")
+        if explicit is not None:
+            roles = {}
+            for slot in (P.SLOT_CODE_OLD, P.SLOT_CODE_NEW, P.SLOT_DOCS_OLD):
+                name = explicit.get(slot) if isinstance(explicit, dict) else None
+                if not isinstance(name, str) or not name or not (self.dir / name).is_dir():
+                    raise DatasetError(f"В snapshots не указан существующий каталог {slot}")
+                roles[slot] = (self.dir / name).resolve()
+            if roles[P.SLOT_CODE_OLD] == roles[P.SLOT_CODE_NEW]:
+                raise DatasetError("В snapshots указана одна папка для двух версий кода.")
+            if any(p.resolve() != roles[P.SLOT_DOCS_OLD] for p in self._roots["docs"]):
+                raise DatasetError("При явных snapshots держите эталон отдельно и подключайте через compare --reference.")
+            roles[P.SLOT_DOCS_REFERENCE] = None
+            return roles
+        found = self._roots
         codes = sorted(((semver_key(R.ui_version_of(c, self.profile) or "0"), c) for c in found["code"]), key=lambda x: x[0])
         docs = []
         for dd in found["docs"]:

@@ -11,7 +11,7 @@ from .common import read_text, semver_key
 VERSION_RE = re.compile(r"^##\s*\[(?P<ver>[^\]]+)\]\s*(?P<date>\S+)?")
 SECTION_RE = re.compile(r"^###\s*(?P<name>.+?)\s*$")
 TAGS_RE = re.compile(r"^((?:\[[^\]]+\])+)")
-TASK_RE = re.compile(r"`?\b((?:GUI|PASS|LP|VL)-\d+)\b`?")
+TASK_RE = re.compile(r"`?\b([A-Z][A-Z0-9_]*-\d+)\b`?")
 
 SECTION_TYPES = {
     "Добавлено": "add",
@@ -47,7 +47,7 @@ def parse_changelog(path: Path) -> List[Dict[str, Any]]:
     cur_ver = None
     cur_sec = None
     last_entry = None
-    for line in text.splitlines():
+    for line_no, line in enumerate(text.splitlines(), 1):
         vm = VERSION_RE.match(line)
         if vm:
             cur_ver = {"version": vm.group("ver").strip(), "date": vm.group("date"), "entries": []}
@@ -63,6 +63,7 @@ def parse_changelog(path: Path) -> List[Dict[str, Any]]:
             continue
         if line.lstrip().startswith("* "):
             entry = parse_line(line.strip())
+            entry["line_start"] = entry["line_end"] = line_no
             entry["section"] = cur_sec
             entry["type"] = SECTION_TYPES.get(cur_sec or "", "other")
             entry["version"] = cur_ver["version"]
@@ -71,6 +72,7 @@ def parse_changelog(path: Path) -> List[Dict[str, Any]]:
         elif line.strip() and last_entry is not None and not line.startswith("#"):
             # перенос строки внутри записи
             last_entry["text"] += " " + line.strip()
+            last_entry["line_end"] = line_no
             last_entry["raw"] += "\n" + line.rstrip()
     return versions
 

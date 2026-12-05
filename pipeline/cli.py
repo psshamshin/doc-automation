@@ -1,7 +1,7 @@
 """Команды пайплайна.
 
     python3 -m pipeline collect <набор>    сбор изменений, отбор по правилам, файл проверки review.md
-    python3 -m pipeline agent <набор>      агент: задания, проверка ответов, внесение правок (после проверки review.md)
+    python3 -m pipeline agent <набор>      агент: задания, проверка ответов, внесение правок
     python3 -m pipeline check <набор>      сквозные проверки документации (ссылки, языки, картинки, скриншоты)
     python3 -m pipeline compare <набор>    сравнение результата с документацией техписа
     python3 -m pipeline versions <набор>   показать, какие версии определились
@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import argparse
+import shlex
 import shutil
 import sys
 import time
@@ -22,6 +23,7 @@ from . import agent as AG
 from . import checks as CHK
 from . import confidence as CONF
 from . import draft as DRAFT
+from . import facts, provenance
 from . import product as P
 from . import releases as R
 from . import run as RUN
@@ -107,8 +109,6 @@ def cmd_agent(ds: Dataset, args) -> None:
     val = V.parse(text)
     if val["errors"]:
         raise DatasetError("ошибки в файле проверки:\n  " + "\n  ".join(val["errors"]))
-    if not val["reviewed"] and not args.approve:
-        raise DatasetError(f"решения не проверены: откройте {vpath} и поставьте 'Проверено: [x]'")
     units, conf = _review(ds)
     us = units["units"]
     unknown = [u["id"] for u in us if u["id"] not in val["marks"]]
@@ -129,10 +129,20 @@ def cmd_agent(ds: Dataset, args) -> None:
         shutil.rmtree(ds.agent_dir, ignore_errors=True)
         log("--redo: рабочая копия документации собрана заново, прошлые ответы агента удалены")
     decided = V.decisions(val, us)
+    if not val["reviewed"]:
+        # Explicit exclusions survive unattended runs. Recheck both uncertain and apparently safe tickets.
+        for u in us:
+            uid = u["id"]
+            if val["marks"].get(uid) != "reject" and not facts.foreign(u) and decided[uid] in ("skip", "screens", "rn"):
+                decided[uid] = "agent"
     facts.apply_results(ds, us, decided, val["marks"])
+    for u in us:
+        if facts.foreign(u):
+            decided[u["id"]] = "skip"
     res = AG.run(ds, us, conf, decided, load_json(ds.data_dir / "06_docs_index.json"),
                  load_json(ds.data_dir / "05_stale_texts.json"), dry_run=args.dry_run, cmd=args.cmd, redo=args.redo,
                  timeout=args.timeout)
+    provenance.write(ds)
     save_text(ds.agent_dir / "summary.md", AG.summary_md(ds, res, decided))
     counts: dict = {}
     for i in res["items"]:
@@ -159,7 +169,7 @@ def cmd_versions(ds: Dataset, args) -> None:
     print(f"продукт:                         {ds.profile['title']} (knowledge/products/{ds.profile['name']}.json)")
     for slot in (P.SLOT_CODE_OLD, P.SLOT_CODE_NEW, P.SLOT_DOCS_OLD, P.SLOT_DOCS_REFERENCE):
         if ds.has(slot):
-            print(f"  {P.SLOTS[slot].split(',')[0]}: {ds.slot(slot).relative_to(ds.dir)}")
+            print(f"  {P.SLOTS[slot].split(',')[0]}: {ds.rel(ds.slot(slot))}")
     print(f"  файлов Jira: {len(ds.jira_files())}")
     print(f"новый релиз:                     {v['release']}  ({v['release_source']})")
     print(f"дата релиза:                     {v['release_date'] or 'неизвестна'}")
@@ -179,9 +189,19 @@ def cmd_learn(ds: Dataset, args) -> None:
     log(f"база знаний: {ds.knowledge_path} ({'изменений: ' + str(len(changed)) if changed else 'без изменений'})")
 
 
-from . import facts
 
-COMMANDS = {"facts": facts.run, "collect": cmd_collect, "check": cmd_check, "agent": cmd_agent, "compare": cmd_compare, "versions": cmd_versions, "learn": cmd_learn}
+def cmd_run(ds, args):
+    cmd_collect(ds, args)
+    if ds.reference_exposed():
+        raise DatasetError("Для запуска нужен каталог результата без эталона.")
+    if not args.dry_run:
+        facts.run(ds, args)
+    if not args.cmd and not AG.agent_cmd(None):
+        args.cmd = shlex.join([sys.executable, str(ds.base / "scripts" / "gpt_agent.py")])
+    cmd_agent(ds, args)
+
+
+COMMANDS = {"run": cmd_run, "facts": facts.run, "collect": cmd_collect, "check": cmd_check, "agent": cmd_agent, "compare": cmd_compare, "versions": cmd_versions, "learn": cmd_learn}
 
 
 def main(argv: Optional[List[str]] = None) -> None:

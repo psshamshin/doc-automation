@@ -402,7 +402,7 @@ def verify_answer(ds, u: Dict[str, Any], kind: str, answer: Dict[str, Any], docs
             bad.append(dict(entry, problems=["после сохранения исходного форматирования правка ничего не меняет"]))
             continue
         staged[f] = text.replace(find, new, 1)
-        ops.append({"file": f, "find": find, "replace": new, "what": e["what"]})
+        ops.append({"file": f, "find": find, "replace": new, "what": e["what"], "evidence": e.get("evidence", [])})
     if kind in ("write_doc", "decide", "stale"):             # Ж1: правка RU без той же правки EN не закончена
         done = {o["file"] for o in ops} | {b["file"] for b in bad}
         for f in sorted({o["file"] for o in ops if "/MD_rus/" in o["file"]}):

@@ -268,8 +268,16 @@ def step_compare(ds: Dataset) -> None:
         L.append(f"- Скриншотов к проверке: {len(todo)}; картинок, замененных техписом: {len(summary[lang]['reference_images_changed'])}")
         L.append("")
     data = CV.build_data(base, ws, eta, ds.langs)
-    save_text(out_dir / "compare.html", CV.render_page(data, f"Сравнение: релиз {ds.release}"))
-    L.append("Страница сравнения в три колонки (было, пайплайн, техпис): `compare.html`. "
+    from . import provenance
+    records = provenance.write(ds)
+    for lang, files in data.items():
+        for f in files:
+            page = f"docs/MD_{lang}/docs/{f['path']}"
+            f["sources"] = [{"id": r["id"], "task": r["task"], "title": r["title"],
+                             "start": (r["target"] or {}).get("start")}
+                            for r in records if r["page"] == page]
+    save_text(out_dir / "compare.html", CV.render_page(data, f"{ds.profile['title']} · релиз {ds.release}"))
+    L.append("Страница сравнения в три колонки (было, техпис, стало): `compare.html`. "
              "Оценку качества текста ставят техпис и ПМ.\n")
     save_json(out_dir / "compare.json", summary)
     save_text(out_dir / "compare.md", "\n".join(L))

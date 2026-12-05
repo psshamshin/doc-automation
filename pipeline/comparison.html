@@ -1,0 +1,43 @@
+<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>__TITLE__</title>
+<style>
+:root{color-scheme:light dark;--bg:#f5f6f7;--paper:white;--fg:#172b37;--muted:#546571;--line:#d6dfe2;--accent:#005e68;--add:#e0f4e9;--del:#ffe7e1;--chg:#fff1cb;--mark:#ffd06b;--size:14px}
+@media(prefers-color-scheme:dark){:root{--bg:#171f23;--paper:#202a30;--fg:#ecf3f6;--muted:#adbdc5;--line:#435159;--accent:#80d9d9;--add:#204438;--del:#542f30;--chg:#453e27;--mark:#756017}}
+*{box-sizing:border-box}body{margin:0;color:var(--fg);background:var(--bg);font:15px/1.5 system-ui;height:100dvh;display:flex;flex-direction:column}header{padding:12px 20px;background:var(--paper);border-bottom:1px solid var(--line)}h1{font-size:19px;margin:0 0 8px}h2{font-size:15px;margin:0}.bar,.heading{display:flex;align-items:center;flex-wrap:wrap;gap:8px 12px}label{color:var(--muted)}button,input,select{font:inherit;color:inherit;border:1px solid var(--line);border-radius:5px;background:var(--paper);padding:3px 7px}button{cursor:pointer}button:disabled{opacity:.45}a{color:var(--accent)}#file{max-width:min(100%,440px)}.sc{flex:1;min-height:0;overflow:auto}.sheet{min-width:640px}.row{display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}.heading{padding:6px 20px;color:var(--muted);font-size:13px}.head{position:sticky;top:0;z-index:2;background:var(--paper);box-shadow:0 1px var(--line)}.ph{padding:8px 12px;font-weight:700}.cell{min-width:0;padding:3px 8px;background:var(--paper);border-right:1px solid var(--line);display:flex;gap:8px}.txt{white-space:pre-wrap;overflow-wrap:anywhere;font:var(--size)/1.48 ui-monospace,monospace}.ln{color:var(--muted);font:11px/1.8 ui-monospace,monospace;min-width:3ch;text-align:right;user-select:none}.add{background:var(--add)}.chg{background:var(--chg)}.del{background:var(--del)}.pad{background:var(--bg)}mark{background:var(--mark);color:inherit}.current{outline:2px solid var(--accent);outline-offset:-2px}.gap{text-align:center;font-size:12px;color:var(--muted);padding:4px}.chunk{scroll-margin-top:46px}.cell a{font:12px/1.4 system-ui}.evidence{margin:0 20px 6px;font-size:13px;max-height:16vh;overflow:auto}.evidence a{margin-right:12px}.no{padding:24px}.bar input[type=search]{width:145px}
+</style></head><body><header><h1>__TITLE__</h1><div class="bar">
+<label>Язык <select id="lang"></select></label><label>Файлы <select id="kind"><option value="all">все изменения</option><option value="both">изменили оба</option><option value="gen">только пайплайн</option><option value="ref">только техпис</option></select></label>
+<input id="search" type="search" aria-label="Поиск по пути файла" placeholder="Поиск файла"><select id="file" aria-label="Страница"></select>
+<button id="prev" title="Предыдущий блок (k)">↑ Блок</button><button id="next" title="Следующий блок (j)">↓ Блок</button>
+<label><input type="checkbox" id="whole"> Весь файл</label><label>Масштаб <select id="zoom"><option>85%</option><option selected>100%</option><option>125%</option><option>150%</option></select></label></div></header>
+<div class="heading" id="summary" aria-live="polite"></div><details class="evidence" id="evidence"><summary>Источники этой страницы</summary><div id="links"></div></details>
+<main class="sc" id="scroll"><div class="sheet"><div class="row head"><div class="ph">Было</div><div class="ph">Техпис</div><div class="ph">Стало · пайплайн</div></div><div id="rows"></div></div></main>
+<script>
+const data=__DATA__, $=id=>document.getElementById(id);
+let files=[], chunks=[], position=-1;
+function option(parent,value,label){parent.add(new Option(label,value))}
+function link(parent,label,id){const a=document.createElement('a');a.href='../sources.html#r'+id;a.textContent=label;parent.append(a)}
+function fill(){const q=$('search').value.toLowerCase(),k=$('kind').value,old=$('file').value;
+files=(data[$('lang').value]||[]).filter(f=>f.path.toLowerCase().includes(q)&&(k==='all'||f.kind===k));$('file').replaceChildren();
+for(const f of files)option($('file'),f.path,f.path);if(files.some(f=>f.path===old))$('file').value=old;else {const notes=files.find(f=>f.path.includes('release-notes/')||f.path.includes('release_notes/'));if(notes)$('file').value=notes.path}render()}
+function render(){const f=files.find(x=>x.path===$('file').value), dest=$('rows');dest.replaceChildren();$('links').replaceChildren();$('scroll').scrollTop=0;chunks=[];position=-1;
+$('prev').disabled=$('next').disabled=true;$('evidence').hidden=true;
+if(!f){$('summary').textContent='По этим условиям файлов нет.';return}
+const changed=f.rows.map(r=>r[3]!=='eq'||r[4]!=='eq'), nums=[0,0], evidence=f.sources||[];
+$('summary').textContent='Файлов: '+files.length+' · Совпадающих изменений строк: '+f.stats.same+' · Разных: '+f.stats.diff+' · Только техпис: '+f.stats.ref+' · Только пайплайн: '+f.stats.gen;
+$('evidence').hidden=!evidence.length;for(const e of evidence)link($('links'),e.task+' · '+e.title,e.id);
+let hidden=0;
+function gap(){if(!hidden)return;const g=document.createElement('div');g.className='gap';g.textContent='Без изменений · '+hidden+' стр.';dest.append(g);hidden=0}
+f.rows.forEach((r,i)=>{const present=t=>t!=='del'&&t!=='pad';
+const gn=present(r[3])?++nums[0]:0,rn=present(r[4])?++nums[1]:0;
+if(!$('whole').checked&&!changed.slice(Math.max(0,i-2),i+3).some(Boolean)){hidden++;return}gap();
+const row=document.createElement('div');row.className='row';
+if(changed[i]&&!changed[i-1]){row.classList.add('chunk');chunks.push(row)}
+const baseType=!r[5]?'pad':r[3]==='del'||r[4]==='del'?'del':changed[i]?'chg':'eq';
+for(const [txt,type,n,isResult] of [[r[0],baseType,r[5],false],[r[2],r[4],rn,false],[r[1],r[3],gn,true]]){
+const cell=document.createElement('div'),num=document.createElement('span'),content=document.createElement('span');cell.className='cell '+type;num.className='ln';num.textContent=n||'';content.className='txt';content.innerHTML=txt;
+if(isResult&&n)for(const e of evidence.filter(x=>x.start===n)){content.append(' ');link(content,'Источник '+e.id,e.id)}
+cell.append(num,content);row.append(cell)}dest.append(row)});gap();$('next').disabled=$('prev').disabled=!chunks.length}
+function move(step){if(!chunks.length)return;chunks[position]?.classList.remove('current');position=position<0?(step>0?0:chunks.length-1):(position+step+chunks.length)%chunks.length;chunks[position].classList.add('current');chunks[position].scrollIntoView({block:'start'})}
+for(const l of Object.keys(data))option($('lang'),l,l.toUpperCase());$('lang').onchange=$('kind').onchange=fill;$('search').oninput=fill;$('file').onchange=$('whole').onchange=render;
+$('prev').onclick=()=>move(-1);$('next').onclick=()=>move(1);$('zoom').onchange=()=>document.documentElement.style.setProperty('--size',(14*parseInt($('zoom').value)/100)+'px');
+document.addEventListener('keydown',e=>{if(/INPUT|SELECT|TEXTAREA/.test(e.target.tagName))return;if(e.key==='j')move(1);if(e.key==='k')move(-1)});fill();
+</script></body></html>
