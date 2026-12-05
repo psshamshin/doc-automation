@@ -90,7 +90,8 @@ def excerpts(root, folders, unit):
             passages = sections.passages(page.read_text(errors="replace"), query)
             if passages and passages[0][0] > 0:
                 hits.append((passages[0][0] + .4 * (path in candidates), path, passages))
-    return [dict(part, page=path) for _, path, passages in sorted(hits, key=lambda item: -item[0])[:3]
+    return [{"heading": part["heading"], "line": part["line"], "text": part["text"], "page": path}
+            for _, path, passages in sorted(hits, key=lambda item: -item[0])[:3]
             for _, part in passages]
 
 def merge(prior, revised, code):
