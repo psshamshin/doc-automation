@@ -219,8 +219,16 @@ def write_release_notes(ds, units: List[Dict[str, Any]], decisions: Dict[str, st
             head = ("**Сервис**", "**Используемая версия**") if lang == "rus" else ("**Service**", "**Used Version**")
             L += [f"| {head[0]} | {head[1]} |", "| --- | --- |", f"| {ds.profile['ui_component']} | {v['ui_new']} |", ""]
         accepted = [u for u in units if decisions.get(u["id"]) in ("doc", "langs", "rn") and u["id"] in lines]
+        seen = set()
+        unique = []
+        for u in accepted:
+            row = lines[u["id"]]
+            key = tuple(row.get(field, "") for field in ("category", "section", "ru", "en"))
+            if key not in seen:
+                unique.append(u)
+                seen.add(key)
         for cat in P.RN_CATEGORIES:
-            group = [u for u in accepted if (lines[u["id"]].get("category") or ("fix" if is_fix_unit(u, decisions) else "change")) == cat]
+            group = [u for u in unique if (lines[u["id"]].get("category") or ("fix" if is_fix_unit(u, decisions) else "change")) == cat]
             if not group:
                 continue
             L += [f"**{rn_title(root, lang, cat)}**", ""]

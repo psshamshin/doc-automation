@@ -143,6 +143,22 @@ def match_dash_style(page: str, find: str, new: str) -> str:
     return "\n".join(l if _line_key(l) in old else TERM_DASH_RE.sub("\\1 \u2014 ", l) for l in new.split("\n"))
 
 
+def broken_grid_rows(text):
+    """Count malformed rows between grid-table borders on a composed page."""
+    errors = 0
+    between = None
+    for line in text.splitlines():
+        row = line.strip()
+        if re.fullmatch(r"\+(?:[-=]+\+)+", row):
+            errors += between or 0
+            between = 0
+        elif not row:
+            between = None
+        elif between is not None and (not row.startswith("|") or not row.endswith("|")):
+            between += 1
+    return errors
+
+
 def fit_table(find: str, new: str) -> Tuple[str, Optional[str]]:
     """Правка таблицы с рамкой: строки подгоняются под ширину рамки, а если не помещаются или колонки сдвинуты, правка отклоняется.
 
@@ -403,7 +419,11 @@ def verify_answer(ds, u: Dict[str, Any], kind: str, answer: Dict[str, Any], docs
         if new == find:
             bad.append(dict(entry, problems=["после сохранения исходного форматирования правка ничего не меняет"]))
             continue
-        staged[f] = text.replace(find, new, 1)
+        proposed = text.replace(find, new, 1)
+        if broken_grid_rows(proposed) > broken_grid_rows(text):
+            bad.append(dict(entry, problems=["правка нарушает границы строк таблицы на готовой странице"]))
+            continue
+        staged[f] = proposed
         ops.append({"file": f, "find": find, "replace": new, "what": e["what"], "evidence": e.get("evidence", [])})
     if kind in ("write_doc", "decide", "stale"):             # Ж1: правка RU без той же правки EN не закончена
         done = {o["file"] for o in ops} | {b["file"] for b in bad}
@@ -414,6 +434,16 @@ def verify_answer(ds, u: Dict[str, Any], kind: str, answer: Dict[str, Any], docs
             if en in pages and en not in done and untouched:
                 bad.append({"n": "EN", "file": en, "what": "нет правки английской страницы",
                             "problems": [f"страница RU изменена, а {en} нет: дай те же по смыслу правки EN (названия из текстов интерфейса EN)"]})
+    if u.get("_fact") and kind in ("write_doc", "decide"):
+        # Publish bilingual edits to a page together. A retry gets both originals.
+        paths = set(staged)
+        for file in sorted(paths):
+            other = file.replace("/MD_rus/", "/MD_eng/") if "/MD_rus/" in file else file.replace("/MD_eng/", "/MD_rus/")
+            if other in pages and other not in paths:
+                bad.append({"n": "RU/EN", "file": file, "what": "перевод", "problems":
+                            ["повтори правку для обеих языковых версий этой страницы"]})
+                staged.pop(file)
+                ops = [op for op in ops if op["file"] != file]
     problems = [f"решение: {p}" for p in decision_problems] + \
                [f"правка {b['n']} ({b['file']}, «{b['what']}»): {p}" for b in bad for p in b["problems"]]
     return {"problems": problems, "ops": ops, "bad": bad, "staged": staged, "approx": approx, "notes": notes,
@@ -488,6 +518,11 @@ def verify_rn(answer: Dict[str, Any], expected: List[str]) -> Dict[str, Any]:
             problems[uid] = bad
         else:
             lines[uid] = row
+            related = x.get("also_tasks", [])
+            if isinstance(related, list):
+                for other in related:
+                    if isinstance(other, str) and other in expected and uid in expected:
+                        lines.setdefault(other, row)
     skipped: Dict[str, str] = {}                  # отказ от строки не принимается: решение по задаче уже принято
     for uid in expected:
         if uid not in lines and uid not in problems:
