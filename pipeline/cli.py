@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import argparse
+from pathlib import Path
 import shlex
 import shutil
 import sys
@@ -128,6 +129,9 @@ def cmd_agent(ds: Dataset, args) -> None:
             uid = u["id"]
             if val["marks"].get(uid) != "reject" and not facts.foreign(u) and decided[uid] in ("skip", "screens", "rn"):
                 decided[uid] = "agent"
+    command = AG.agent_cmd(args.cmd)
+    if not args.dry_run and command and Path(command[-1]).name == "gpt_agent.py":
+        facts.group_changes(ds)
     facts.apply_results(ds, us, decided, val["marks"])
     for u in us:
         if facts.foreign(u):
