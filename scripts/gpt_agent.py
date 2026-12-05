@@ -83,7 +83,10 @@ def main():
         instruction += ("This is the English editorial pass. Return en only. First group tickets describing the same "
                         "user action, even if their section labels differ. Keep their IDs in task and also_tasks. "
                         "For successive revisions report the behavior in the final release. Preserve supported roles, "
-                        "availability and configuration. Use natural English and no Cyrillic text.\n")
+                        "availability and configuration. Read final build evidence before stating a build restriction. "
+                        "Historical dev labels alone do not prove a feature is limited to development builds. "
+                        "Where final availability remains unclear, avoid absolute claims about editions. "
+                        "Use natural English and no Cyrillic text.\n")
     cache = Path(".gpt-cache")
     cache.mkdir(exist_ok=True)
     terminology = [Path(name).read_text() if Path(name).is_file() else "" for name in ("ui_terms.json", "doc_terms.json")]

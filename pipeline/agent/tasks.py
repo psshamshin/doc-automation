@@ -587,6 +587,8 @@ def _release_notes_context(ds, units: Dict[str, Any], decisions: Dict[str, str])
          f"Образец стиля: `{prev}` и тот же файл в `docs/MD_eng/`.", "",
          "Разделы для поля `section` (слово в слово):", ""] + [f"- {x}" for x in DRAFT.section_choices(index_of(ds), ds.profile["guide_dirs"])] + [""]
     L += ["Опиши конечную версию выпуска. Более позднее подтвержденное снятие ограничения относится ко всем связанным задачам.", ""]
+    if any(DEV_WORDS.search(e["text"]) for uid in decisions for e in units[uid]["entries"]):
+        L += ["## Проверка доступности в конечной версии", "", build_gates_text(ds), ""]
     groups = release_groups(units, decisions)
     aliases = {uid for group in groups.values() for uid in group}
     for uid, d in decisions.items():
@@ -603,8 +605,10 @@ def _release_notes_context(ds, units: Dict[str, Any], decisions: Dict[str, str])
         L += [f"### {uid} ({state})", ""]
         if uid in groups:
             L.append("- Same action, source IDs: " + ", ".join(groups[uid]))
-        if fact:
+        if fact and fact.get("claim"):
             L += ["- Проверенный вывод для release notes: " + fact["claim"], "- Основание: " + fact["quote"]]
+        if u.get("_decision_summary"):
+            L += ["- Проверка задачи по исходникам: " + u["_decision_summary"]]
         langs = app_locales_text(ds) if d == "langs" else ""
         if langs:
             L.append(f"- {langs}")
