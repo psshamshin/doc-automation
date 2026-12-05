@@ -395,22 +395,24 @@ def editor_context(ds, unit):
     source = next((name for name, text in sources.items() if evidence and evidence in text), None)
     if source is None:
         return None  # Code-only proof needs the full task packet and patch paths.
+    paths = fact.get("pages") or [page]
     query = sections.terms(fact["claim"] + " " + fact.get("reason", ""))
-    body = [f"Подтвержденное изменение: {fact['claim']}", f"Основание ({source}): {evidence}",
+    body = [f"User-facing change: {fact['claim']}", f"Verbatim evidence ({source}): {evidence}",
             fact.get("reason", ""), unit.get("_decision_summary", "")]
-    preferred = []
-    for lang in ds.langs:
-        path = f"docs/MD_{lang}/docs/{page}"
-        content = read_text(ds.result_dir / Path(path).relative_to("docs"))
-        if content is None:
+    for candidate in paths:
+        en_path = f"docs/MD_eng/docs/{candidate}"
+        en = read_text(ds.result_dir / Path(en_path).relative_to("docs"))
+        if not en:
             continue
-        parts = sections.passages(content, query, anchor=fact.get("anchor", ""), preferred=preferred)
-        if not preferred:
-            preferred = [part["number"] for _, part in parts]
-        body.append(f"Фрагменты {path}:")
-        for _, part in parts:
-            body.extend([part["heading"], part["text"]])
-    return f"Страница редактирования: {page} (раздел {preferred[:1]})\n" + "\n".join(body)
+        # Find the section in either language. The section numbers provide context, not edit anchors.
+        ru = read_text(ds.result_dir / f"MD_rus/docs/{candidate}") or ""
+        russian_query = sections.terms(" ".join(e["text"] for e in unit["entries"]))
+        preferred = [part["number"] for score, part in sections.passages(
+            ru, russian_query, limit=1, anchor=fact.get("anchor", "") if candidate == page else "") if score]
+        parts = sections.passages(en, query, limit=2 if candidate == page else 1, preferred=preferred)
+        body.append(f"Candidate: {en_path}")
+        body.extend(part["text"] for _, part in parts)
+    return f"Страница редактирования: {page}\n" + "\n".join(body)
 
 
 def _unit_context(ds, u: Dict[str, Any], conf: Dict[str, Any]) -> str:
@@ -562,9 +564,20 @@ def _checks_context(ds, u: Dict[str, Any]) -> str:
                   "Замени его и здесь, но только если упоминание относится к тому же элементу (тот же пункт меню, та же кнопка); "
                   "если это другой элемент с тем же названием, не трогай."]
     if any(x["check"] == "parity" for x in fx):
-        L += ["", "Для расхождений RU и EN: русская страница главная, подгоняется английская. Чинишь только то, что видно по тексту "
+        L += ["", "Для расхождений RU и EN: английская страница служит основой в совпадающих разделах, сверяй русскую. Чинишь только то, что видно по тексту "
                   "страниц (число разделов, картинок, примечаний, подключаемых файлов, версии). Нет факта - `unknown`."]
     return "\n".join(L + _sources_block(ds, u))
+
+
+def release_groups(units, decisions):
+    eligible = {uid for uid, decision in decisions.items() if decision in ("doc", "rn", "langs")
+                and units[uid].get("_fact", {}).get("rn", "include") == "include"}
+    groups = {}
+    for uid in decisions:
+        primary = units[uid].get("_fact", {}).get("primary")
+        if uid in eligible and primary in eligible and primary != uid:
+            groups.setdefault(primary, []).append(uid)
+    return groups
 
 
 def _release_notes_context(ds, units: Dict[str, Any], decisions: Dict[str, str]) -> str:
@@ -573,7 +586,12 @@ def _release_notes_context(ds, units: Dict[str, Any], decisions: Dict[str, str])
     L = ["## Задачи для release notes", "",
          f"Образец стиля: `{prev}` и тот же файл в `docs/MD_eng/`.", "",
          "Разделы для поля `section` (слово в слово):", ""] + [f"- {x}" for x in DRAFT.section_choices(index_of(ds), ds.profile["guide_dirs"])] + [""]
+    L += ["Опиши конечную версию выпуска. Более позднее подтвержденное снятие ограничения относится ко всем связанным задачам.", ""]
+    groups = release_groups(units, decisions)
+    aliases = {uid for group in groups.values() for uid in group}
     for uid, d in decisions.items():
+        if uid in aliases:
+            continue
         if d not in ("doc", "rn", "langs", "agent"):
             continue
         u = units[uid]
@@ -583,6 +601,8 @@ def _release_notes_context(ds, units: Dict[str, Any], decisions: Dict[str, str])
         state = {"doc": "изменение", "langs": "изменение: набор языков", "rn": "исправление ошибки",
                  "agent": "решение принимаешь ты в задании decide: давай строку, только если решил doc, rn или langs"}[d]
         L += [f"### {uid} ({state})", ""]
+        if uid in groups:
+            L.append("- Same action, source IDs: " + ", ".join(groups[uid]))
         if fact:
             L += ["- Проверенный вывод для release notes: " + fact["claim"], "- Основание: " + fact["quote"]]
         langs = app_locales_text(ds) if d == "langs" else ""

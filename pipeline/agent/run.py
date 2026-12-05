@@ -26,7 +26,7 @@ from .. import validation as V
 from .. import releases
 from ..common import ROOT, load_json, log, read_text, save_json, save_text
 from .tasks import (CHECKS_ID, PROMPTS, checks_unit, STALE_ID, agent_cmd, build_queue, render_task, stale_unit, unit_dir, allowed_pages, unit_sources,
-                    workspace, index_of, page_plan)
+                    workspace, index_of, page_plan, release_groups)
 from .verify import _ui_vocabulary, Docs, apply_ops, check_answer, rename_pairs, verify_answer, verify_rn
 
 CMD_TRIES = 3                      # запусков команды агента на одно задание при сбое запуска
@@ -66,6 +66,26 @@ def refresh_workspace(ds, recs: List[Dict[str, Any]], prompts: Dict[str, str], u
         if (w / sub).exists():
             shutil.rmtree(w / sub)
     sync_docs(ds)
+    labels = {}
+    rows_path = ds.data_dir / "03_i18n_rows.json"
+    if rows_path.is_file():
+        for row in load_json(rows_path)["new"]:
+            language = ds.rules["i18n"]["doc_lang_of_locale"].get(row["locale"])
+            if language in ("eng", "rus"):
+                labels.setdefault((row["file"], row["key"]), {})[language] = row["value"]
+    pairs = sorted({(pair["eng"], pair["rus"]) for pair in labels.values() if set(pair) == {"eng", "rus"}})
+    save_json(w / "ui_terms.json", pairs)
+    glossary = {}
+    for lang in ds.langs:
+        root = ds.result_dir / f"MD_{lang}/docs"
+        for file in sorted(root.rglob("*.md")):
+            content = read_text(file) or ""
+            heading = next((line for line in content.splitlines() if line.startswith("# ")), "").casefold()
+            if "glossary" in heading or "глоссарий" in heading:
+                glossary.setdefault(lang, set()).update(
+                    cells[1].strip() for line in content.splitlines() if (cells := line.split("|"))[0] == ""
+                    and len(cells) >= 3 and re.search(r"[^\W_]", cells[1]))
+    save_json(w / "doc_terms.json", {lang: sorted(terms) for lang, terms in glossary.items()})
     (w / "answers").mkdir(parents=True, exist_ok=True)
     if not (w / "progress.md").exists():
         save_text(w / "progress.md", "# Ход работы агента\n\nАгент дописывает сюда строку в начале и в конце каждого задания и на каждом шаге.\n\n")
@@ -307,7 +327,14 @@ def run(ds, units: List[Dict[str, Any]], conf: Dict[str, Any], decisions: Dict[s
         expected = [u["id"] for u in units if final.get(u["id"]) in ("doc", "rn", "langs")
                     and u.get("_fact", {}).get("rn", "include") == "include"
                     and u["id"] not in rn_lines and u["id"] not in rn_skipped]
-        v = verify_rn(a, expected)
+        groups = release_groups(by_id, {uid: final[uid] for uid in expected})
+        rows = a.get("lines") or []
+        if groups:
+            for row in rows:
+                if isinstance(row, dict) and isinstance(row.get("task"), str):
+                    aliases = row.get("also_tasks")
+                    row["also_tasks"] = (aliases if isinstance(aliases, list) else []) + groups.get(row["task"], [])
+        v = verify_rn({"lines": rows}, expected)
         rn_lines.update(v["lines"])
         rn_skipped.update(v["skipped"])
         what = "файлы RU и EN собраны кодом"
