@@ -80,8 +80,8 @@ def main():
                         "document that behavior without inventing steps, labels or permissions. Prefer a short "
                         "usable edit over a summary that promises an edit. Keep availability conditions.\n")
     elif kind == "release_notes":
-        instruction += ("This is the English editorial pass. Return en only. First group tickets describing the same "
-                        "user action, even if their section labels differ. Keep their IDs in task and also_tasks. "
+        instruction += ("This is the English editorial pass. Return en only. A group of source IDs is already fixed in "
+                        "the task packet. Only use those IDs in also_tasks. Do not combine independently listed changes. "
                         "For successive revisions report the behavior in the final release. Preserve supported roles, "
                         "availability and configuration. Read final build evidence before stating a build restriction. "
                         "Historical dev labels alone do not prove a feature is limited to development builds. "

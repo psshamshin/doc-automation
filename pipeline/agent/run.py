@@ -335,11 +335,10 @@ def run(ds, units: List[Dict[str, Any]], conf: Dict[str, Any], decisions: Dict[s
                     and u["id"] not in rn_lines and u["id"] not in rn_skipped]
         groups = release_groups(by_id, {uid: final[uid] for uid in expected})
         rows = a.get("lines") or []
-        if groups:
+        if translation:
             for row in rows:
                 if isinstance(row, dict) and isinstance(row.get("task"), str):
-                    aliases = row.get("also_tasks")
-                    row["also_tasks"] = (aliases if isinstance(aliases, list) else []) + groups.get(row["task"], [])
+                    row["also_tasks"] = groups.get(row["task"], [])
         v = verify_rn({"lines": rows}, expected)
         rn_lines.update(v["lines"])
         rn_skipped.update(v["skipped"])
