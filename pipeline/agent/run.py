@@ -285,6 +285,7 @@ def run(ds, units: List[Dict[str, Any]], conf: Dict[str, Any], decisions: Dict[s
         if rec["status"] == "rejected" or a is None:
             return
         expected = [u["id"] for u in units if final.get(u["id"]) in ("doc", "rn", "langs")
+                    and u.get("_fact", {}).get("rn", "include") == "include"
                     and u["id"] not in rn_lines and u["id"] not in rn_skipped]
         v = verify_rn(a, expected)
         rn_lines.update(v["lines"])

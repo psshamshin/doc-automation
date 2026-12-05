@@ -18,7 +18,7 @@ from .. import docs as DOCS
 from .. import product as P
 from ..checks import BRAND_RE
 from ..common import load_json, read_text, save_text
-from .tasks import _checks_context, _stale_context, _unit_context, allowed_pages, unit_sources
+from .tasks import allowed_pages, unit_sources
 
 STATUSES = ("done", "unknown")      # unknown: в источниках нет фактов, вывода нет, ничего не вносится
 DECISIONS = ("doc", "rn", "langs", "screens", "skip")
@@ -268,7 +268,13 @@ def verify_answer(ds, u: Dict[str, Any], kind: str, answer: Dict[str, Any], docs
     """
     approx: List[str] = []
     sources, pages = unit_sources(ds, u), allowed_pages(ds, u)
-    printed = _stale_context(ds, u) if u.get("_stale") else _checks_context(ds, u) if u.get("_checks") else _unit_context(ds, u, conf)       # как напечатано в задании
+    # Префиксы, видимые модели, допустимы только для соответствующего источника.
+    strings = u["i18n"]
+    formatted_sources = {"i18n": "\n".join(
+        [f"добавлен [{x['locale']}]: «{x['value']}»" for x in strings["added"]] +
+        [f"удален [{x['locale']}]: «{x['value']}»" for x in strings["removed"]] +
+        [f"изменен [{x['locale']}]: «{x['old']}» -> «{x['new']}»" for x in strings["changed"]]),
+        "changelog": "\n".join(f"[{e['section']}] [{']['.join(e['tags'])}] {e['text']}" for e in u["entries"])}
     known = _norm(" \n ".join(_virtual_text(u, k) for k in VIRTUAL_SOURCES))
 
     def found(quote: str, text: str, code: bool = False) -> bool:
@@ -279,7 +285,7 @@ def verify_answer(ds, u: Dict[str, Any], kind: str, answer: Dict[str, Any], docs
 
     def in_source(src: str, quote: str) -> Optional[bool]:
         if src in VIRTUAL_SOURCES:
-            return found(quote, _virtual_text(u, src)) or bool(printed and found(quote, printed))
+            return found(quote, _virtual_text(u, src)) or bool(found(quote, formatted_sources.get(src, "")))
         if src in sources:
             return found(quote, read_text(sources[src]) or "", code=True)
         if src in pages:

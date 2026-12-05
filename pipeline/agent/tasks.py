@@ -123,16 +123,50 @@ def link_kind(f: Dict[str, Any]) -> tuple:
     return best if best[1] else (0, "")
 
 
+def changed_component_uses(ds):
+    """Индекс добавленных JSX-вызовов в измененных файлах, достижимых из приложения."""
+    if hasattr(ds, "_changed_component_uses"):
+        return ds._changed_component_uses
+    changes = ds.data_dir / "02_code_diff.json"
+    reach = ds.data_dir / "02_reachability.json"
+    uses = {}
+    if changes.is_file() and reach.is_file():
+        reachable = set(load_json(reach)["files"])
+        for f in load_json(changes)["files"]:
+            if f["path"] not in reachable or f["category"] != "source" or not f.get("patch"):
+                continue
+            patch = read_text(ds.data_dir / "code" / f["patch"]) or ""
+            for line in patch.splitlines():
+                if line.startswith("+") and len(line) <= 400:
+                    for symbol in re.findall(r"<([A-Z][A-Za-z0-9_]*)\b", line):
+                        hits = uses.setdefault(symbol, [])
+                        if len(hits) < 20 and (f["path"], line) not in hits:
+                            hits.append((f["path"], line))
+    ds._changed_component_uses = uses
+    return uses
+
+
 def build_digest(ds, u: Dict[str, Any]) -> str:
     """Сводка изменений кода по задаче: только добавленные и удаленные строки из патчей, дословно."""
     data = ds.data_dir / "code"
     rel = [f for f in u["files"] if f.get("relevant") and f.get("patch") and f["category"] not in DIGEST_SKIP]
     # сначала файлы с самой надежной связью с задачей, затем код приложения, тексты интерфейса, стили
-    rel.sort(key=lambda f: (link_kind(f)[0], DIGEST_ORDER.get(f["category"], 2), f["path"]))
+    rel.sort(key=lambda f: (not f.get("reachable_from_app"), link_kind(f)[0], DIGEST_ORDER.get(f["category"], 2), f["path"]))
     stale = bool(u.get("_stale"))
     L = ["# Изменения файлов, связанных с устаревшими названиями" if stale else f"# Изменения кода по задаче {u['id']}", "",
          "Только измененные строки: `+` добавлено, `-` удалено."
          + ("" if stale else f" У каждого файла указано, использует ли его приложение {ds.profile['short']} (по связям между файлами кода)."), ""]
+    if not stale:
+        symbols = sorted({Path(f["path"]).stem for f in rel if f["category"] == "source"
+                          and Path(f["path"]).stem[:1].isupper()})
+        uses = changed_component_uses(ds)
+        hits = [(path, line) for symbol in symbols for path, line in uses.get(symbol, [])]
+        if hits:
+            L += ["Добавленные вызовы одноименных компонентов в достижимых файлах. "
+                  "Совпадение имени подсказывает место проверки; оно само по себе не подтверждает экран или задачу.", ""]
+            for path, line in hits[:12]:
+                L.extend([path, line])
+            L.append("")
     total, shown = 0, 0
     other = ds.rules["product"]["other_product_file_markers"]
     for f in rel:
@@ -331,6 +365,9 @@ def _sources_block(ds, u: Dict[str, Any]) -> List[str]:
 
 def _unit_context(ds, u: Dict[str, Any], conf: Dict[str, Any]) -> str:
     L = [f"## Задача {u['id']}", "", f"Решение правил: {V.rule_text(u)}.", ""]
+    fact = u.get("_fact", {})
+    if fact.get("anchor"):
+        L += [f"Проверенное место: {fact['page']}", fact["anchor"], fact.get("reason", ""), ""]
     flags = conf.get(u["id"], {}).get("flags", [])
     if flags:
         L += ["Основание для проверки:", ""] + [f"- {f['rule']}: {f['text']}" for f in flags] + [""]
@@ -360,9 +397,40 @@ def _unit_context(ds, u: Dict[str, Any], conf: Dict[str, Any]) -> str:
     src_files = [f for f in u["files"] if f.get("relevant") and f["category"] == "source"]
     used = sum(1 for f in src_files if f["reachable_from_app"])
     L += ["", f"Файлов кода у значимых записей: {len(src_files)}, из них приложение {ds.profile['short']} использует: {used}. Это установлено "
-              f"по связям между файлами: если хотя бы один файл используется, изменение доходит до {ds.profile['short']}."]
-    outline = _outline(ds, u)
-    return "\n".join(L + _sources_block(ds, u) + (["", "Заголовки страниц:", ""] + outline if outline else []))
+              f"по графу импортов. Для вывода об изменении поведения проверь конкретный фрагмент."]
+    sources = _sources_block(ds, u)
+    digest_path = ds.data_dir / "agent_digest" / (unit_dir(u["id"]) + ".md")
+    digest = read_text(digest_path) or ""
+    L += sources + ["", f"Выдержка из sources/{unit_dir(u['id'])}/changes.md:", *digest.splitlines()[:70]]
+    # В длинном компоненте импорты и типы могут занять первые 60 строк, а элементы экрана находятся в конце.
+    views = sorted((f for f in src_files if f.get("patch") and f.get("reachable_from_app")
+                    and f["path"].endswith((".tsx", ".jsx"))), key=lambda f: (link_kind(f)[0], f["path"]))
+    for f in views[:4]:
+        patch = read_text(ds.data_dir / "code" / f["patch"]) or ""
+        rendered = [line for line in patch.splitlines() if re.match(r"^[+-]\s*<[A-Z]", line) and len(line) < 350]
+        if rendered:
+            source = f"sources/{unit_dir(u['id'])}/patches/{Path(f['patch']).name}"
+            L += ["", f"Измененные элементы интерфейса из {source}:", *rendered[:18]]
+    query = " ".join([e["text"] for e in u["entries"]] + [(u.get("jira") or {}).get("description") or ""])
+    terms = set(re.findall(r"[^\W_]{4,}", query.casefold()))
+    for page in unit_pages(ds, u):
+        lines = (read_text(ds.result_dir / Path(page).relative_to("docs")) or "").splitlines()
+        def relevance(i):
+            words = set(re.findall(r"[^\W_]{4,}", lines[i].casefold()))
+            return len(words & terms) / max(1, len(words)) ** 0.5
+        ranked = sorted((i for i in range(len(lines)) if 5 <= len(lines[i]) <= 550),
+                        key=lambda i: (-relevance(i), i))
+        anchors = [0]
+        for i in ranked:
+            if len(anchors) == 3 or relevance(i) == 0:
+                break
+            if all(abs(i - j) > 2 for j in anchors):
+                anchors.append(i)
+        L += ["", f"Фрагменты {page} (цитируй текст без номера строки):"]
+        for i in sorted({n for anchor in anchors for n in range(max(0, anchor-1), min(len(lines), anchor+2))}):
+            if lines[i].strip():
+                L.append(f"{i+1}: {lines[i][:650]}")
+    return "\n".join(L)
 
 
 def _stale_context(ds, u: Dict[str, Any]) -> str:
@@ -461,9 +529,14 @@ def _release_notes_context(ds, units: Dict[str, Any], decisions: Dict[str, str])
         if d not in ("doc", "rn", "langs", "agent"):
             continue
         u = units[uid]
+        fact = u.get("_fact")
+        if fact and fact["rn"] != "include":
+            continue
         state = {"doc": "изменение", "langs": "изменение: набор языков", "rn": "исправление ошибки",
                  "agent": "решение принимаешь ты в задании decide: давай строку, только если решил doc, rn или langs"}[d]
         L += [f"### {uid} ({state})", ""]
+        if fact:
+            L += ["- Проверенный вывод для release notes: " + fact["claim"], "- Основание: " + fact["quote"]]
         langs = app_locales_text(ds) if d == "langs" else ""
         if langs:
             L.append(f"- {langs}")
@@ -472,6 +545,10 @@ def _release_notes_context(ds, units: Dict[str, Any], decisions: Dict[str, str])
             L.append(f"- название задачи (внутреннее, не для пользователя): {title}")
         sig = [e for e in u["entries"] if e["_flags"].get("significant")] or u["entries"]
         L += [f"- запись разработчиков [{e['section']}]: {e['text'].strip()}" for e in sig[:10]]
+        labels = [r["value"] for r in u["i18n"]["added"] if r["locale"] == "en"]
+        labels += [r["new"] for r in u["i18n"]["changed"] if r["locale"] == "en"]
+        if labels:
+            L.append("- Английские подписи для сверки: " + " | ".join(dict.fromkeys(labels))[:400])
         L.append("")
     return "\n".join(L)
 

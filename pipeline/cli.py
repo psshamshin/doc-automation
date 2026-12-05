@@ -129,6 +129,7 @@ def cmd_agent(ds: Dataset, args) -> None:
         shutil.rmtree(ds.agent_dir, ignore_errors=True)
         log("--redo: рабочая копия документации собрана заново, прошлые ответы агента удалены")
     decided = V.decisions(val, us)
+    facts.apply_results(ds, us, decided, val["marks"])
     res = AG.run(ds, us, conf, decided, load_json(ds.data_dir / "06_docs_index.json"),
                  load_json(ds.data_dir / "05_stale_texts.json"), dry_run=args.dry_run, cmd=args.cmd, redo=args.redo,
                  timeout=args.timeout)
@@ -178,7 +179,9 @@ def cmd_learn(ds: Dataset, args) -> None:
     log(f"база знаний: {ds.knowledge_path} ({'изменений: ' + str(len(changed)) if changed else 'без изменений'})")
 
 
-COMMANDS = {"collect": cmd_collect, "check": cmd_check, "agent": cmd_agent, "compare": cmd_compare, "versions": cmd_versions, "learn": cmd_learn}
+from . import facts
+
+COMMANDS = {"facts": facts.run, "collect": cmd_collect, "check": cmd_check, "agent": cmd_agent, "compare": cmd_compare, "versions": cmd_versions, "learn": cmd_learn}
 
 
 def main(argv: Optional[List[str]] = None) -> None:
@@ -194,6 +197,7 @@ def main(argv: Optional[List[str]] = None) -> None:
     ap.add_argument("--cmd", help="agent: команда запуска агента; текст задания подается ей на стандартный ввод")
     ap.add_argument("--reference", help="compare: папка с документацией техписа, если ее нет во входных данных")
     ap.add_argument("--timeout", type=int, default=1800, help="agent: секунд на одно задание")
+    ap.add_argument("--task-id", action="append", help="facts: ID задачи, допускается несколько")
     args = ap.parse_args(argv)
     t0 = time.time()
     try:
