@@ -210,6 +210,7 @@ def run(ds, units: List[Dict[str, Any]], conf: Dict[str, Any], decisions: Dict[s
         out = [r1]
         if r1["status"] in ("rejected", "partial"):
             r2 = new_rec({**base, "id": base["id"] + "__retry"}, retry_of=base["id"], problems_before=r1["problems"],
+                         pending_units=r1.get("pending_units"),
                          first_sha=r1.get("answer_sha"))
             (evaluate_rn if rn else evaluate)(r2)
             if r2["status"] == "rejected":
@@ -314,6 +315,7 @@ def run(ds, units: List[Dict[str, Any]], conf: Dict[str, Any], decisions: Dict[s
             what += "; без строки по решению агента: " + "; ".join(f"{u} ({why[:80]})" for u, why in rn_skipped.items())
         rec.update(summary=rec["summary"], applied=[{"file": f"release notes: строк {len(rn_lines)}", "what": what}])
         if v["problems"]:
+            rec["pending_units"] = [uid for uid in expected if uid not in rn_lines]
             probs = [f"{u}: {x}" for u, ps in v["problems"].items() for x in ps]
             rec.update(status="partial", problems=probs, note="; ".join(probs[:2]))
         else:

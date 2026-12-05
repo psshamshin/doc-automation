@@ -605,7 +605,9 @@ def render_task(ds, item: Dict[str, Any], units_by_id: Dict[str, Any], conf: Dic
     head = (read_text(PROMPTS / "task.md") or "").replace("{{ITEM}}", item["id"]).replace("{{KIND}}", item["kind"]) \
         .replace("{{ANSWER_FILE}}", f"answers/{item['id']}.json")
     if item["kind"] == "release_notes":
-        body = _release_notes_context(ds, units_by_id, decisions)
+        pending = item.get("pending_units")
+        selected = decisions if pending is None else {uid: decisions[uid] for uid in pending}
+        body = _release_notes_context(ds, units_by_id, selected)
     elif item["kind"] == "stale":
         body = _stale_context(ds, units_by_id[STALE_ID])
     elif item["kind"] == "checks":
@@ -616,6 +618,6 @@ def render_task(ds, item: Dict[str, Any], units_by_id: Dict[str, Any], conf: Dic
     retry = ""
     if item.get("retry_of"):
         retry = ("\n## Повторная попытка\n\nЧасть первого ответа не принята; принятое уже внесено, повторять его "
-                 "не нужно. Причины:\n\n" + "\n".join(f"- {p}" for p in item["problems_before"][:12])
+                 "не нужно. Причины:\n\n" + "\n".join(f"- {p}" for p in (item["problems_before"] if item["kind"] == "release_notes" else item["problems_before"][:12]))
                  + "\n\nВ новом ответе дай только отклоненные правки или строки. Это последняя попытка.\n")
     return head.strip() + "\n" + retry + "\n" + body.strip() + "\n"

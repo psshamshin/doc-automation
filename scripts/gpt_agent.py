@@ -50,7 +50,17 @@ def main():
     if name.endswith("__retry"):
         original = Path("answers") / (name[:-7] + ".json")
         if original.is_file():
-            task += "\nПредыдущий ответ для исправления:\n" + original.read_text()
+            previous = original.read_text()
+            if kind == "release_notes":
+                expected = set(re.findall(r"^### (\S+) \(", task, re.M))
+                try:
+                    rows = json.loads(previous)["lines"]
+                    previous = json.dumps([r for r in rows if isinstance(r, dict) and r.get("task") in expected],
+                                          ensure_ascii=False)
+                except (KeyError, TypeError, ValueError):
+                    previous = ""
+                task += "\nИсправь каждую указанную задачу. Обе строки до 200 знаков. Английская строка целиком на английском."
+            task += "\nПредыдущий ответ для исправления:\n" + previous
     first = read_packet(task)
     page = re.search(r"^Страница редактирования: (.+)$", task, re.M)
     current = cache_file(first)
