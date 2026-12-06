@@ -55,7 +55,8 @@ def ask_model(instruction, payload, fields=None):
 
 
 def translate_fields(prompt, payload, fields):
-    return ask_model(prompt, payload, {key: {"type": "string"} for key in fields})["lines"]
+    schema = fields if isinstance(fields, dict) else {key: {"type": "string"} for key in fields}
+    return ask_model(prompt, payload, schema)["lines"]
 
 
 def main():
@@ -78,7 +79,9 @@ def main():
                         "Choose from the supplied candidate sections. A confirmed change may be added next to a related "
                         "heading even if the feature is absent from the old text. If only the behavior is confirmed, "
                         "document that behavior without inventing steps, labels or permissions. Prefer a short "
-                        "usable edit over a summary that promises an edit. Keep availability conditions.\n")
+                        "usable edit over a summary that promises an edit. Keep availability conditions. "
+                        "When the task lists verified citations E1, E2, use them in evidence as objects with a ref field. "
+                        "The pipeline resolves those references back to the sources.\n")
     elif kind == "release_notes":
         instruction += ("This is the English editorial pass. Return en only. A group of source IDs is already fixed in "
                         "the task packet. Only use those IDs in also_tasks. Do not combine independently listed changes. "

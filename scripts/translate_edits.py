@@ -41,7 +41,10 @@ def russian_context(edit):
     english_end = en_heads[section].start() if section < len(en_heads) else len(en)
     fraction = (offset - english_section) / max(1, english_end - english_section)
     center = int(max(0, min(1, fraction)) * len(passage))
-    return passage[max(0, center - 6500):center + 6500]
+    left, right = max(0, center - 6500), min(len(passage), center + 6500)
+    left = passage.rfind("\n", 0, left) + 1
+    right = passage.find("\n", right)
+    return passage[left:] if right < 0 else passage[left:right]
 
 
 def translate(data, pairs, ask, release_notes=False, glossary=None):
@@ -72,18 +75,31 @@ def translate(data, pairs, ask, release_notes=False, glossary=None):
             if not context:
                 continue
             ident = f"{key}:{number}"
-            jobs[ident] = (answer, edit)
+            lines = context.splitlines()
+            jobs[ident] = (answer, edit, lines)
             diff = "\n".join(difflib.ndiff(edit["find"].splitlines(), edit["replace"].splitlines()))
-            payload.append({"id": ident, "english_edit": diff, "russian_page": context,
+            payload.append({"id": ident, "english_edit": diff, "russian_lines": [
+                                f"{index}: {line}" for index, line in enumerate(lines, 1)],
                             "terms": terms_for(pairs, edit["replace"] + " " + edit["find"])})
     if payload:
-        rows = ask(prompt + "Return one replacement per id with exact unique find from the Russian page and replace. "
-                   "If the translation already exists, return an empty find. Keep table borders on every changed row.",
-                   payload, ("id", "find", "replace"))
+        fields = {"id": {"type": "string"}, "start": {"type": "integer"}, "end": {"type": "integer"},
+                  "replace": {"type": "string"}}
+        rows = ask(prompt + "Choose start and end from the supplied Russian line numbers (inclusive). "
+                   "Select the smallest relevant span, at most 12 lines. Return its new text as replace. "
+                   "Keep unchanged lines and table borders. If the update is already present, return 0 for start and end.",
+                   payload, fields)
         for row in rows:
             job = jobs.pop(row["id"], None)
-            if job and row["find"]:
-                answer, edit = job
-                file = edit["file"].replace("/MD_eng/", "/MD_rus/", 1)
-                answer["edits"].append(dict(edit, file=file, find=row["find"], replace=row["replace"]))
+            if not job:
+                continue
+            answer, edit, lines = job
+            start, end = row["start"], row["end"]
+            if not 1 <= start <= end <= len(lines) or end - start >= 12:
+                continue
+            find = "\n".join(lines[start - 1:end])
+            replace = row["replace"]
+            if not find.strip() or not replace.strip() and edit["replace"].strip():
+                continue
+            file = edit["file"].replace("/MD_eng/", "/MD_rus/", 1)
+            answer["edits"].append(dict(edit, file=file, find=find, replace=replace))
     return data

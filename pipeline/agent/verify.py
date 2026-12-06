@@ -18,7 +18,7 @@ from .. import docs as DOCS
 from .. import product as P
 from ..checks import BRAND_RE
 from ..common import load_json, read_text, save_text
-from .tasks import allowed_pages, unit_sources
+from .tasks import allowed_pages, changelog_prefix, editorial_citations, unit_sources
 
 STATUSES = ("done", "unknown")      # unknown: в источниках нет фактов, вывода нет, ничего не вносится
 DECISIONS = ("doc", "rn", "langs", "screens", "skip")
@@ -143,13 +143,16 @@ def match_dash_style(page: str, find: str, new: str) -> str:
     return "\n".join(l if _line_key(l) in old else TERM_DASH_RE.sub("\\1 \u2014 ", l) for l in new.split("\n"))
 
 
+GRID_BORDER = re.compile(r"\+(?:[-=]+\+)+")
+
+
 def broken_grid_rows(text):
     """Count malformed rows between grid-table borders on a composed page."""
     errors = 0
     between = None
     for line in text.splitlines():
         row = line.strip()
-        if re.fullmatch(r"\+(?:[-=]+\+)+", row):
+        if GRID_BORDER.fullmatch(row):
             errors += between or 0
             between = 0
         elif not row:
@@ -159,18 +162,38 @@ def broken_grid_rows(text):
     return errors
 
 
-def fit_table(find: str, new: str) -> Tuple[str, Optional[str]]:
+def enclosing_grid(text, find):
+    """Return the preceding grid border for an edit inside a contiguous table."""
+    offset = text.find(find)
+    if offset < 0:
+        return ""
+    before = text[:offset].splitlines()
+    for line in reversed(before):
+        stripped = line.strip()
+        if GRID_BORDER.fullmatch(stripped):
+            return stripped
+        if not stripped.startswith("|"):
+            break
+    return ""
+
+
+def fit_table(find: str, new: str, border: str = "") -> Tuple[str, Optional[str]]:
     """Правка таблицы с рамкой: строки подгоняются под ширину рамки, а если не помещаются или колонки сдвинуты, правка отклоняется.
 
     Возвращает (текст, причина отказа). Подгонка - только пробелы перед последней вертикальной чертой.
     """
     is_row = lambda l: l.lstrip().startswith(("|", "+"))
     rows = [l.rstrip() for l in find.split("\n") if is_row(l)]
-    widths = {len(l) for l in rows}
+    borders = [line.strip() for line in rows if GRID_BORDER.fullmatch(line.strip())]
+    if border:
+        borders.append(border)
+    if not borders:
+        return new, None  # Markdown pipe tables have no fixed column width.
+    widths = {len(line) for line in borders}
     if len(widths) != 1:
         return new, None
     w = widths.pop()
-    joints = {i for l in rows if l.startswith("+") for i, c in enumerate(l) if c == "+"}
+    joints = {i for line in borders for i, char in enumerate(line) if char == "+"}
     out = []
     for line in new.split("\n"):
         cut = line.rstrip()
@@ -309,24 +332,36 @@ def verify_answer(ds, u: Dict[str, Any], kind: str, answer: Dict[str, Any], docs
         inside = [p for k, p in sources.items() if k.startswith(src.rstrip("/") + "/")]
         return any(found(quote, read_text(p) or "", code=True) for p in inside) if inside else None
 
-    def evidence_problems(evs: Any) -> List[str]:
+    references = {f"E{n}": ev for n, ev in enumerate(editorial_citations(u), 1)}
+
+    def checked_evidence(evs: Any):
         if not isinstance(evs, list) or not evs:
-            return ["нет подтверждения"]
-        out = []
+            return ["нет подтверждения"], []
+        problems, citations = [], []
         for n, ev in enumerate(evs, 1):
+            if isinstance(ev, dict) and isinstance(ev.get("ref"), str):
+                ev = references.get(ev["ref"])
             if not isinstance(ev, dict) or not ev.get("source") or not ev.get("quote"):
-                out.append(f"подтверждение {n}: нужны поля source и quote")
+                problems.append(f"подтверждение {n}: нужны поля source и quote или известная ссылка ref")
                 continue
             raw, src = str(ev["quote"]), str(ev["source"]).strip("`")
+            if src == "changelog":
+                for entry in u["entries"]:
+                    prefix = changelog_prefix(entry)
+                    if raw.startswith(prefix) and raw[len(prefix):] in entry["text"]:
+                        raw = raw[len(prefix):]
+                        break
             if len(_norm(raw)) < 3:
-                out.append(f"подтверждение {n}: цитата слишком короткая")
+                problems.append(f"подтверждение {n}: цитата слишком короткая")
                 continue
             ok = in_source(src, raw)
             if ok is None:
-                out.append(f"подтверждение {n}: источник не входит в разрешенные для этой задачи: {src}")
+                problems.append(f"подтверждение {n}: источник не входит в разрешенные для этой задачи: {src}")
             elif not ok:
-                out.append(f"подтверждение {n}: цитаты нет в источнике {src}: «{_norm(raw)[:80]}»")
-        return out
+                problems.append(f"подтверждение {n}: цитаты нет в источнике {src}: «{_norm(raw)[:80]}»")
+            else:
+                citations.append({"source": src, "quote": raw})
+        return problems, citations
 
     notes: List[str] = []
     steps = answer.get("steps")
@@ -339,7 +374,7 @@ def verify_answer(ds, u: Dict[str, Any], kind: str, answer: Dict[str, Any], docs
             if src and src not in VIRTUAL_SOURCES and src not in sources and src not in pages and src not in own \
                     and not any(k.startswith(src.rstrip("/") + "/") for k in sources):
                 notes.append(f"шаг {n}: открыт файл вне источников задачи: {src}")
-    decision_problems = evidence_problems(answer.get("evidence")) if kind == "decide" else []
+    decision_problems, decision_evidence = checked_evidence(answer.get("evidence")) if kind == "decide" else ([], [])
 
     ops: List[Dict[str, Any]] = []
     bad: List[Dict[str, Any]] = []
@@ -384,7 +419,7 @@ def verify_answer(ds, u: Dict[str, Any], kind: str, answer: Dict[str, Any], docs
                 probs.append("метки скриншотов не ставятся: скриншоты к проверке определяет код")
             if "<!--" in new and "<!--" not in find:
                 probs.append("в новом тексте комментарий: вопросы и пояснения пишутся в ответе, а не в документации")
-            new, wide = fit_table(find, new)
+            new, wide = fit_table(find, new, enclosing_grid(text, find))
             if wide:
                 probs.append(wide)
             if kind == "checks" and BRAND_RE.search(find) and not BRAND_RE.search(new):
@@ -411,7 +446,8 @@ def verify_answer(ds, u: Dict[str, Any], kind: str, answer: Dict[str, Any], docs
                         new = new.replace(raw, exact[term.lower()])
                         continue
                     probs.append(f"названия «{term}» нет ни в текстах интерфейса новой версии, ни на странице, ни в записях задачи")
-        probs += evidence_problems(e.get("evidence"))
+        evidence_errors, citations = checked_evidence(e.get("evidence"))
+        probs += evidence_errors
         if probs:
             bad.append(entry)
             continue
@@ -424,7 +460,7 @@ def verify_answer(ds, u: Dict[str, Any], kind: str, answer: Dict[str, Any], docs
             bad.append(dict(entry, problems=["правка нарушает границы строк таблицы на готовой странице"]))
             continue
         staged[f] = proposed
-        ops.append({"file": f, "find": find, "replace": new, "what": e["what"], "evidence": e.get("evidence", [])})
+        ops.append({"file": f, "find": find, "replace": new, "what": e["what"], "evidence": citations})
     if kind in ("write_doc", "decide", "stale"):             # Ж1: правка RU без той же правки EN не закончена
         done = {o["file"] for o in ops} | {b["file"] for b in bad}
         for f in sorted({o["file"] for o in ops if "/MD_rus/" in o["file"]}):
@@ -447,7 +483,7 @@ def verify_answer(ds, u: Dict[str, Any], kind: str, answer: Dict[str, Any], docs
     problems = [f"решение: {p}" for p in decision_problems] + \
                [f"правка {b['n']} ({b['file']}, «{b['what']}»): {p}" for b in bad for p in b["problems"]]
     return {"problems": problems, "ops": ops, "bad": bad, "staged": staged, "approx": approx, "notes": notes,
-            "decision_problems": decision_problems}
+            "decision_problems": decision_problems, "decision_evidence": decision_evidence}
 
 
 def rename_pairs(find: str, new: str) -> List[tuple]:

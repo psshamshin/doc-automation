@@ -157,6 +157,7 @@ def run(ds, units: List[Dict[str, Any]], conf: Dict[str, Any], decisions: Dict[s
             if rec.get("retry_of") or rec["kind"] == "checks":
                 docs.save()
                 sync_docs(ds)
+                prompts[rec["id"]] = render_task(ds, rec, by_id, conf, final)
             write_task(ds, rec, prompts, by_id)
             t0 = time.time()
             err = None
@@ -190,7 +191,7 @@ def run(ds, units: List[Dict[str, Any]], conf: Dict[str, Any], decisions: Dict[s
         if rec["kind"] != "release_notes" and path.is_file() and old.get("answer_sha") == _digest(path) \
                 and old.get("status") in ("done", "unknown", "dropped", "partial", "no_edits") and not redo:
             rec.update({k: old[k] for k in ("status", "note", "problems", "applied", "decision", "steps", "questions",
-                                            "summary", "approx", "seconds", "renames") if k in old})
+                                            "summary", "approx", "seconds", "renames", "decision_evidence") if k in old})
             rec["answer_sha"] = old["answer_sha"]
             return
         if rec["kind"] == "write_doc" and not allowed_pages(ds, by_id[rec["unit"]]):
@@ -221,6 +222,7 @@ def run(ds, units: List[Dict[str, Any]], conf: Dict[str, Any], decisions: Dict[s
                             for o in ops for a, b in rename_pairs(o["find"], o["replace"])])
         if rec["kind"] == "decide" and not v["decision_problems"] and a["status"] == "done":
             rec["decision"] = a.get("decision")
+            rec["decision_evidence"] = v["decision_evidence"]
         if v["problems"]:
             rec.update(status="partial" if ops else "rejected", problems=v["problems"],
                        note="; ".join(v["problems"][:2]) + (f"; и еще: {len(v['problems']) - 2}" if len(v["problems"]) > 2 else ""))
@@ -264,6 +266,7 @@ def run(ds, units: List[Dict[str, Any]], conf: Dict[str, Any], decisions: Dict[s
             elif last["status"] == "done" and last.get("decision"):
                 uid = base["unit"]
                 by_id[uid]["_decision_summary"] = last.get("summary", "")
+                by_id[uid]["_decision_evidence"] = last.get("decision_evidence", [])
                 row = by_id[uid].get("_fact", {})
                 final[uid] = last["decision"]
                 if row.get("rn") == "include" and final[uid] in ("screens", "skip"):

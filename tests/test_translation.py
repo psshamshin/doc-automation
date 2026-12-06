@@ -24,8 +24,8 @@ class TranslationTest(unittest.TestCase):
 
         def ask(prompt, rows, fields):
             self.assertIn("+ Search by name.", rows[0]["english_edit"])
-            self.assertEqual(rows[0]["russian_page"], "Откройте поиск.")
-            return [{"id": "APP-1:0", "find": "Откройте поиск.", "replace": "Найдите карточку персоны по имени."}]
+            self.assertEqual(rows[0]["russian_lines"], ["1: Откройте поиск."])
+            return [{"id": "APP-1:0", "start": 1, "end": 1, "replace": "Найдите карточку персоны по имени."}]
 
         with patch("scripts.translate_edits.russian_context", return_value="Откройте поиск."):
             translated = translate(data, [], ask)

@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 
 from pipeline import docs as DOCS
-from pipeline.agent.verify import rename_pairs, fit_table, keep_unchanged, locate, match_dash_style
+from pipeline.agent.verify import rename_pairs, enclosing_grid, fit_table, keep_unchanged, locate, match_dash_style
 
 PAGE = "# Раздел\n\n- Пункт один — первый; \n- Пункт два — второй.\n\nКонец."
 
@@ -63,6 +63,15 @@ class TableTest(unittest.TestCase):
     def test_shifted_column_is_rejected(self):
         _, problem = fit_table(self.FIND, "+------+------+\n| aaaaaa| b    |\n+------+------+")
         self.assertIn("колонки", problem)
+
+    def test_width_applies_only_to_a_real_grid(self):
+        find = "| a    | b    |"
+        new = "| a    | a longer value |"
+        border = enclosing_grid(self.FIND, find)
+        self.assertTrue(border)
+        self.assertIn("не помещается", fit_table(find, new, border)[1])
+        markdown = "| Name | Value |\n| --- | --- |\n" + find
+        self.assertEqual(fit_table(find, new, enclosing_grid(markdown, find)), (new, None))
 
     def test_text_without_table_is_not_checked(self):
         self.assertEqual(fit_table("просто текст", "другой текст"), ("другой текст", None))

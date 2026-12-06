@@ -384,21 +384,50 @@ def _sources_block(ds, u: Dict[str, Any]) -> List[str]:
     return L
 
 
+def changelog_prefix(entry):
+    flags = entry["_flags"]
+    mark = ("значимая" if flags.get("significant") else "другой продукт" if flags["other_product"]
+            else "тест" if flags["test"] else "техническая")
+    return f"[{mark}] [{entry['section']}] [{']['.join(entry['tags'])}] "
+
+
+def editorial_citations(unit):
+    accepted = unit.get("_decision_evidence")
+    if accepted:
+        return accepted
+    fact = unit.get("_fact", {})
+    quote = fact.get("quote", "")
+    if fact.get("rn") == "include" and quote:
+        if any(quote in entry["text"] for entry in unit["entries"]):
+            return [{"source": "changelog", "quote": quote}]
+        jira = unit.get("jira") or {}
+        if any(quote in (jira.get(key) or "") for key in ("summary", "description")):
+            return [{"source": "jira", "quote": quote}]
+    return []
+
+
+def editorial_citation_lines(unit):
+    citations = editorial_citations(unit)
+    if not citations:
+        return []
+    return ["Проверенные источники. В evidence можно вернуть ссылку вида {\"ref\": \"E1\"}."] + [
+        f"E{number} ({citation['source']}): {citation['quote']}"
+        for number, citation in enumerate(citations, 1)]
+
+
 def editor_context(ds, unit):
     fact = unit.get("_fact", {})
     page = fact.get("page")
     if not page or fact.get("rn") != "include" or page not in {c["doc"] for c in unit["doc_candidates"]}:
         return None
-    evidence = fact.get("quote", "")
-    sources = {"changelog": "\n".join(e["text"] for e in unit["entries"]),
-               "jira": "\n".join(str(v or "") for v in (unit.get("jira") or {}).values())}
-    source = next((name for name, text in sources.items() if evidence and evidence in text), None)
-    if source is None:
-        return None  # Code-only proof needs the full task packet and patch paths.
+    if not editorial_citations(unit):
+        return None
     paths = fact.get("pages") or [page]
-    query = sections.terms(fact["claim"] + " " + fact.get("reason", ""))
-    body = [f"User-facing change: {fact['claim']}", f"Verbatim evidence ({source}): {evidence}",
-            fact.get("reason", ""), unit.get("_decision_summary", "")]
+    claim = unit.get("_decision_summary") or fact.get("claim", "")
+    query = sections.terms(claim + " " + fact.get("reason", ""))
+    body = [f"User-facing change: {claim}", *editorial_citation_lines(unit)]
+    if not unit.get("_decision_summary"):
+        body.append(fact.get("reason", ""))
     for candidate in paths:
         en_path = f"docs/MD_eng/docs/{candidate}"
         en = read_text(ds.result_dir / Path(en_path).relative_to("docs"))
@@ -418,21 +447,21 @@ def editor_context(ds, unit):
 def _unit_context(ds, u: Dict[str, Any], conf: Dict[str, Any]) -> str:
     L = [f"## Задача {u['id']}", "", f"Решение правил: {V.rule_text(u)}.", ""]
     fact = u.get("_fact", {})
-    if fact.get("claim"):
+    summary = u.get("_decision_summary")
+    if summary:
+        L += ["Решение по задаче:", summary]
+    elif fact.get("rn") == "include" and fact.get("claim"):
         L += ["Проверенный факт (сохраняй все условия):", fact["claim"],
               "Дословное основание:", fact.get("quote", ""), fact.get("reason", "")]
     if fact.get("anchor"):
         L += [f"Проверенное место: {fact['page']}", fact["anchor"], ""]
-    if u.get("_decision_summary"):
-        L += ["Решение по задаче:", u["_decision_summary"]]
+    L += editorial_citation_lines(u)
     flags = conf.get(u["id"], {}).get("flags", [])
     if flags:
         L += ["Основание для проверки:", ""] + [f"- {f['rule']}: {f['text']}" for f in flags] + [""]
     L += ["Записи списка изменений (учитываются только значимые):", ""]
     for e in u["entries"]:
-        fl = e["_flags"]
-        mark = "значимая" if fl.get("significant") else ("другой продукт" if fl["other_product"] else "тест" if fl["test"] else "техническая")
-        L.append(f"- [{mark}] [{e['section']}] [{']['.join(e['tags'])}] {e['text']}")
+        L.append("- " + changelog_prefix(e) + e["text"])
     i = u["i18n"]
     if i["added"] or i["removed"] or i["changed"]:
         L += ["", "Тексты интерфейса:", ""]
@@ -444,11 +473,7 @@ def _unit_context(ds, u: Dict[str, Any], conf: Dict[str, Any]) -> str:
         if fact:
             L += ["", f"Настройки языков (код сравнил обе версии): {fact}."]
     if any(DEV_WORDS.search(e["text"]) for e in u["entries"]):
-        p = ds.data_dir / "02_reachability.json"
-        gates = (load_json(p) if p.is_file() else {}).get("build_gates_new", [])
-        where = ", ".join(f"`{g['path']}:{g['line']}`" for g in gates[:10]) or "нигде"
-        L += ["", f"Записи упоминают dev-сборку. Итоговый код новой версии (код проверил сам): видно только в dev - {where}; "
-                  f"остальное видно в обычной сборке. Подробности и цитаты: `{GATES_SOURCE}`."]
+        L += ["", f"Проверка условий сборки. Источник: `{GATES_SOURCE}`.", build_gates_text(ds)]
     if u.get("jira"):
         L += ["", f"Задача в Jira: {u['jira'].get('summary') or ''}", "", (u["jira"].get("description") or "")[:1500]]
     src_files = [f for f in u["files"] if f.get("relevant") and f["category"] == "source"]
@@ -605,10 +630,11 @@ def _release_notes_context(ds, units: Dict[str, Any], decisions: Dict[str, str])
         L += [f"### {uid} ({state})", ""]
         if uid in groups:
             L.append("- Same action, source IDs: " + ", ".join(groups[uid]))
-        if fact and fact.get("claim") and uid not in groups:
+        if fact and fact.get("claim") and uid not in groups and not u.get("_decision_summary"):
             L += ["- Проверенный вывод для release notes: " + fact["claim"], "- Основание: " + fact["quote"]]
         if u.get("_decision_summary"):
             L += ["- Проверка задачи по исходникам: " + u["_decision_summary"]]
+            L += [f"- Подтверждение ({e['source']}): {e['quote']}" for e in editorial_citations(u)]
         langs = app_locales_text(ds) if d == "langs" else ""
         if langs:
             L.append(f"- {langs}")
