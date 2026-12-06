@@ -122,6 +122,17 @@ def locate(text: str, find: str) -> Optional[str]:
     return "\n".join(lines[hits[0]:hits[0] + len(want)]) if len(hits) == 1 else None
 
 
+def repair_escaped_lines(text: str, find: str, replace: str) -> Tuple[str, str]:
+    """Recover a double-encoded edit only when its decoded anchor matches uniquely."""
+    if "\\n" not in find or "\n" in find + replace or find in text:
+        return find, replace
+    escaped_newline = re.compile(r"(?<!\\)\\n")
+    decoded = escaped_newline.sub("\n", find)
+    if text.count(decoded) == 1:
+        return decoded, escaped_newline.sub("\n", replace)
+    return find, replace
+
+
 def keep_unchanged(find: str, new: str) -> str:
     """Строки, которые правка не меняет по смыслу, остаются как были на странице (пробелы, тире): правка не шумит."""
     a, b = find.split("\n"), new.split("\n")
@@ -400,6 +411,7 @@ def verify_answer(ds, u: Dict[str, Any], kind: str, answer: Dict[str, Any], docs
         elif text is None:
             probs.append("страницы нет")
         else:
+            find, new = repair_escaped_lines(text, find, new)
             count = text.count(find)
             if count == 0:
                 real = locate(text, find)

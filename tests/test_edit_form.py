@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 
 from pipeline import docs as DOCS
-from pipeline.agent.verify import rename_pairs, enclosing_grid, fit_table, keep_unchanged, locate, match_dash_style
+from pipeline.agent.verify import rename_pairs, enclosing_grid, fit_table, keep_unchanged, locate, match_dash_style, repair_escaped_lines
 
 PAGE = "# Раздел\n\n- Пункт один — первый; \n- Пункт два — второй.\n\nКонец."
 
@@ -46,6 +46,14 @@ class RenamePairsTest(unittest.TestCase):
         find = 'Разделы: "Картотека", "Списки", "Источники событий".'
         new = 'Разделы: "Картотека и списки", "Источники".'
         self.assertEqual(rename_pairs(find, new), [("Источники событий", "Источники"), ("Картотека", "Картотека и списки")])
+
+
+class EscapedLinesTest(unittest.TestCase):
+    def test_decodes_only_when_the_literal_anchor_is_absent_and_the_match_is_unique(self):
+        find, replace = r"Old\nSection", r"Old\nNew section"
+        self.assertEqual(repair_escaped_lines("Old\nSection", find, replace), ("Old\nSection", "Old\nNew section"))
+        self.assertEqual(repair_escaped_lines(find, find, replace), (find, replace))
+        self.assertEqual(repair_escaped_lines("Old\nSection\nOld\nSection", find, replace), (find, replace))
 
 
 class TableTest(unittest.TestCase):
