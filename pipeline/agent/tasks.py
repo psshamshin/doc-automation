@@ -391,6 +391,11 @@ def changelog_prefix(entry):
     return f"[{mark}] [{entry['section']}] [{']['.join(entry['tags'])}] "
 
 
+def editorial_claim(unit):
+    fact = unit.get("_fact", {})
+    return unit.get("_decision_change") or (fact.get("claim", "") if fact.get("rn") == "include" else "")
+
+
 def editorial_citations(unit):
     accepted = unit.get("_decision_evidence")
     if accepted:
@@ -424,17 +429,15 @@ def exact_passage(part):
 
 def editor_context(ds, unit):
     fact = unit.get("_fact", {})
-    page = fact.get("page")
-    if not page or fact.get("rn") != "include" or page not in {c["doc"] for c in unit["doc_candidates"]}:
+    fallback = fact.get("page")
+    paths = unit.get("_decision_pages") or fact.get("pages") or ([fallback] if fallback else [])
+    if not paths or not editorial_citations(unit):
         return None
-    if not editorial_citations(unit):
-        return None
-    paths = fact.get("pages") or [page]
-    claim = unit.get("_decision_summary") or fact.get("claim", "")
-    query = sections.terms(claim + " " + fact.get("reason", ""))
-    body = [f"User-facing change: {claim}", *editorial_citation_lines(unit)]
-    if not unit.get("_decision_summary"):
-        body.append(fact.get("reason", ""))
+    page = paths[0]
+    claim = editorial_claim(unit)
+    query = sections.terms(claim + " " + " ".join(e["text"] for e in unit["entries"]))
+    body = [f"User-facing change: {claim}"] if claim else []
+    body.extend(editorial_citation_lines(unit))
     for candidate in paths:
         en_path = f"docs/MD_eng/docs/{candidate}"
         en = read_text(ds.result_dir / Path(en_path).relative_to("docs"))
@@ -454,12 +457,9 @@ def editor_context(ds, unit):
 def _unit_context(ds, u: Dict[str, Any], conf: Dict[str, Any]) -> str:
     L = [f"## Задача {u['id']}", "", f"Решение правил: {V.rule_text(u)}.", ""]
     fact = u.get("_fact", {})
-    summary = u.get("_decision_summary")
-    if summary:
-        L += ["Решение по задаче:", summary]
-    elif fact.get("rn") == "include" and fact.get("claim"):
-        L += ["Проверенный факт (сохраняй все условия):", fact["claim"],
-              "Дословное основание:", fact.get("quote", ""), fact.get("reason", "")]
+    claim = editorial_claim(u)
+    if claim:
+        L += ["Подтвержденное изменение для пользователя:", claim]
     if fact.get("anchor"):
         L += [f"Проверенное место: {fact['page']}", fact["anchor"], ""]
     L += editorial_citation_lines(u)
@@ -636,10 +636,10 @@ def _release_notes_context(ds, units: Dict[str, Any], decisions: Dict[str, str])
         L += [f"### {uid} ({state})", ""]
         if uid in groups:
             L.append("- Same action, source IDs: " + ", ".join(groups[uid]))
-        if fact and fact.get("claim") and uid not in groups and not u.get("_decision_summary"):
-            L += ["- Проверенный вывод для release notes: " + fact["claim"], "- Основание: " + fact["quote"]]
-        if u.get("_decision_summary"):
-            L += ["- Проверка задачи по исходникам: " + u["_decision_summary"]]
+        claim = editorial_claim(u)
+        if claim and uid not in groups:
+            L += ["- Подтвержденное изменение для пользователя: " + claim]
+        if uid not in groups:
             L += [f"- Подтверждение ({e['source']}): {e['quote']}" for e in editorial_citations(u)]
         langs = app_locales_text(ds) if d == "langs" else ""
         if langs:
@@ -677,6 +677,8 @@ def render_task(ds, item: Dict[str, Any], units_by_id: Dict[str, Any], conf: Dic
     else:
         unit = units_by_id[item["unit"]]
         body = (editor_context(ds, unit) if item["kind"] == "write_doc" else None) or _unit_context(ds, unit, conf)
+        if item["kind"] == "write_doc" and decisions.get(unit["id"]) in ("doc", "langs"):
+            body = "Решение пайплайна: подготовить правку руководства.\n\n" + body
     retry = ""
     if item.get("retry_of"):
         retry = ("\n## Повторная попытка\n\nЧасть первого ответа не принята; принятое уже внесено, повторять его "

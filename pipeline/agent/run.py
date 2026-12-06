@@ -26,7 +26,7 @@ from .. import validation as V
 from .. import releases
 from ..common import ROOT, load_json, log, read_text, save_json, save_text
 from .tasks import (CHECKS_ID, PROMPTS, checks_unit, STALE_ID, agent_cmd, build_queue, render_task, stale_unit, unit_dir, allowed_pages, unit_sources,
-                    workspace, index_of, page_plan, release_groups)
+                    workspace, index_of, page_plan, release_groups, editorial_citations)
 from .verify import _ui_vocabulary, Docs, apply_ops, check_answer, rename_pairs, verify_answer, verify_rn
 
 CMD_TRIES = 3                      # запусков команды агента на одно задание при сбое запуска
@@ -191,7 +191,7 @@ def run(ds, units: List[Dict[str, Any]], conf: Dict[str, Any], decisions: Dict[s
         if rec["kind"] != "release_notes" and path.is_file() and old.get("answer_sha") == _digest(path) \
                 and old.get("status") in ("done", "unknown", "dropped", "partial", "no_edits") and not redo:
             rec.update({k: old[k] for k in ("status", "note", "problems", "applied", "decision", "steps", "questions",
-                                            "summary", "approx", "seconds", "renames", "decision_evidence") if k in old})
+                                            "summary", "approx", "seconds", "renames", "decision_evidence", "user_change", "doc_pages") if k in old})
             rec["answer_sha"] = old["answer_sha"]
             return
         if rec["kind"] == "write_doc" and not allowed_pages(ds, by_id[rec["unit"]]):
@@ -223,6 +223,12 @@ def run(ds, units: List[Dict[str, Any]], conf: Dict[str, Any], decisions: Dict[s
         if rec["kind"] == "decide" and not v["decision_problems"] and a["status"] == "done":
             rec["decision"] = a.get("decision")
             rec["decision_evidence"] = v["decision_evidence"]
+            change = a.get("user_change")
+            if isinstance(change, str):
+                rec["user_change"] = change.strip()
+            proposed = a.get("doc_pages")
+            if isinstance(proposed, list):
+                rec["doc_pages"] = [page for page in proposed if isinstance(page, str)]
         if v["problems"]:
             rec.update(status="partial" if ops else "rejected", problems=v["problems"],
                        note="; ".join(v["problems"][:2]) + (f"; и еще: {len(v['problems']) - 2}" if len(v["problems"]) > 2 else ""))
@@ -236,15 +242,21 @@ def run(ds, units: List[Dict[str, Any]], conf: Dict[str, Any], decisions: Dict[s
         r1 = new_rec(base)
         (evaluate_rn if rn else evaluate)(r1)
         out = [r1]
-        if r1["status"] in ("rejected", "partial"):
-            r2 = new_rec({**base, "id": base["id"] + "__retry"}, retry_of=base["id"], problems_before=r1["problems"],
+        empty_confirmed = (
+            translation and base["kind"] == "write_doc" and r1["status"] == "no_edits"
+            and bool(editorial_citations(by_id[base["unit"]]))
+        )
+        if r1["status"] in ("rejected", "partial") or empty_confirmed:
+            problems = r1["problems"]
+            if empty_confirmed:
+                problems = ["Факт подтвержден, но правок нет. Повтори попытку с ближайшим подходящим фрагментом. "
+                            "Если изменение уже полностью описано или точное место установить нельзя, объясни причину."]
+            r2 = new_rec({**base, "id": base["id"] + "__retry"}, retry_of=base["id"], problems_before=problems,
                          pending_units=r1.get("pending_units"),
                          first_sha=r1.get("answer_sha"))
             (evaluate_rn if rn else evaluate)(r2)
             if r2["status"] == "rejected":
                 r2["status"] = "dropped"
-            if r2["status"] == "partial" and r1["status"] == "partial":
-                pass
             out.append(r2)
         return out
 
@@ -265,14 +277,18 @@ def run(ds, units: List[Dict[str, Any]], conf: Dict[str, Any], decisions: Dict[s
                 pending_decide = True
             elif last["status"] == "done" and last.get("decision"):
                 uid = base["unit"]
-                by_id[uid]["_decision_summary"] = last.get("summary", "")
+                by_id[uid]["_decision_change"] = last.get("user_change", "")
                 by_id[uid]["_decision_evidence"] = last.get("decision_evidence", [])
+                allowed = set(allowed_pages(ds, by_id[uid]))
+                by_id[uid]["_decision_pages"] = list(dict.fromkeys(
+                    page for page in last.get("doc_pages", []) if f"docs/MD_eng/docs/{page}" in allowed
+                ))[:3]
                 row = by_id[uid].get("_fact", {})
                 final[uid] = last["decision"]
                 if row.get("rn") == "include" and final[uid] in ("screens", "skip"):
                     final[uid] = "rn"
                 elif row.get("rn") == "review" and final[uid] in ("doc", "langs", "rn"):
-                    row["rn"] = "include"
+                    row.update(rn="include", claim="", quote="")
 
     for uid, unit in by_id.items():
         if final.get(uid) == "agent" and unit.get("_fact", {}).get("rn") == "include" and not pending_decide:

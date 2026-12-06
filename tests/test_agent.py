@@ -421,16 +421,27 @@ class QuoteTest(AgentCase):
         self.assertEqual(len(q["approx"]), 1)
         self.assertIn("Цитат принято с поправкой на опечатку: 1", self.summary())
 
-    def test_decision_passes_exact_citation_to_editor(self):
+    def test_decision_passes_fact_and_citation_without_diagnostic_text(self):
         self.start(**{"GUI-105": 2, "NOTASK:0.10.0#7": 1})
         task = (self.ws / "tasks/GUI-105__decide.md").read_text(encoding="utf-8")
         rendered = next(line[2:] for line in task.splitlines() if line.startswith("- [значимая]"))
         raw = rendered.split("] ", 3)[-1]
-        self.answer("GUI-105__decide", decision="doc", evidence=[{"source": "changelog", "quote": rendered}])
+        diagnostic = "The requested edits are left empty."
+        product_change = "Users can filter orders."
+        self.answer("GUI-105__decide", decision="doc", summary=diagnostic, user_change=product_change,
+                    doc_pages=["user-manual/100_Orders.md", "../../unrelated.md"], evidence=[{"source": "changelog", "quote": rendered}])
         self.cli("agent")
         self.assertEqual(self.items()["GUI-105__decide"]["decision_evidence"], [{"source": "changelog", "quote": raw}])
         editor = (self.ws / "tasks/GUI-105__write_doc.md").read_text(encoding="utf-8")
         self.assertIn("E1 (changelog): " + raw, editor)
+        self.assertIn(product_change, editor)
+        self.assertIn("Candidate: docs/MD_eng/docs/user-manual/100_Orders.md", editor)
+        self.assertNotIn("unrelated.md", editor)
+        self.assertNotIn(diagnostic, editor)
+        notes = (self.ws / "tasks/release_notes.md").read_text(encoding="utf-8")
+        self.assertIn(product_change, notes)
+        self.assertNotIn(diagnostic, notes)
+        self.assertEqual(self.items()["GUI-105__decide"]["summary"], diagnostic)
         edit = self.edit(quote=raw)
         for op in edit["edits"]:
             op["evidence"] = [{"ref": "E1"}]
