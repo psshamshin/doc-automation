@@ -196,14 +196,27 @@ def cmd_learn(ds: Dataset, args) -> None:
 
 
 def cmd_run(ds, args):
+    """Полный прогон: сбор, пакетный английский черновик, проверка, перевод на русский, release notes, проверки."""
+    args.force = True                                   # каждый прогон начинается с чистой копии документации
     cmd_collect(ds, args)
     if ds.reference_exposed():
         raise DatasetError("Для запуска нужен каталог результата без эталона.")
-    if not args.dry_run:
-        facts.run(ds, args)
-    if not args.cmd and not AG.agent_cmd(None):
-        args.cmd = shlex.join([sys.executable, str(ds.base / "scripts" / "gpt_agent.py")])
-    cmd_agent(ds, args)
+    if args.legacy:
+        if not args.dry_run:
+            facts.run(ds, args)
+        if not args.cmd and not AG.agent_cmd(None):
+            args.cmd = shlex.join([sys.executable, str(ds.base / "scripts" / "gpt_agent.py")])
+        cmd_agent(ds, args)
+        return
+    from . import flow
+    out = flow.run(ds, dry_run=args.dry_run)
+    if args.dry_run:
+        return
+    save_json(ds.agent_dir / "final_decisions.json", out["decisions"])
+    run_doc_checks(ds, out["decisions"])
+    rt = out["runtime"]
+    log(f"модель: вызовов {rt['llm']['calls']}, токенов {rt['llm']['input']} + {rt['llm']['output']}, ${rt['llm']['cost_usd']}; "
+        f"журнал: {ds.agent_dir / 'summary.md'}")
 
 
 COMMANDS = {"run": cmd_run, "facts": facts.run, "collect": cmd_collect, "check": cmd_check, "agent": cmd_agent, "compare": cmd_compare, "versions": cmd_versions, "learn": cmd_learn}
@@ -223,6 +236,7 @@ def main(argv: Optional[List[str]] = None) -> None:
     ap.add_argument("--reference", help="compare: папка с документацией техписа, если ее нет во входных данных")
     ap.add_argument("--timeout", type=int, default=1800, help="agent: секунд на одно задание")
     ap.add_argument("--task-id", action="append", help="facts: ID задачи, допускается несколько")
+    ap.add_argument("--legacy", action="store_true", help="run: прежний поток (facts + задания агента)")
     args = ap.parse_args(argv)
     t0 = time.time()
     try:

@@ -236,6 +236,7 @@ def write_release_notes(ds, units: List[Dict[str, Any]], decisions: Dict[str, st
             for u in group:
                 row = lines[u["id"]]
                 label = agent_label(row.get("section"), index, lang, cur) or section_label(u, titles, lang)
+                label = label.replace("«", '"').replace("»", '"')      # метки release notes - в прямых кавычках
                 by_label.setdefault(label, []).append(row["ru" if lang == "rus" else "en"].strip())
             order = sorted(by_label, key=lambda x: (x != T["general"], list(by_label).index(x)))
             for label in order:
