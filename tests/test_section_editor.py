@@ -3,7 +3,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from pipeline import sections
-from pipeline.agent.tasks import _release_notes_context
+from pipeline.agent.tasks import _release_notes_context, exact_passage
 from pipeline.agent.verify import broken_grid_rows, verify_rn
 
 
@@ -47,3 +47,10 @@ class SectionEditorTest(unittest.TestCase):
         self.assertIn("Same action, source IDs: APP-2", task)
         self.assertNotIn("### APP-2", task)
         self.assertLess(task.index("1.10.0 APP-2"), task.index("1.9.0 APP-1"))
+
+
+    def test_noncontiguous_heading_is_labeled_separately_from_the_excerpt(self):
+        part = {"heading": "# Archive", "line": 53, "text": "Open the event card."}
+        excerpt = exact_passage(part)
+        self.assertIn("Heading for context only: # Archive", excerpt)
+        self.assertTrue(excerpt.endswith("Exact excerpt from line 53:\nOpen the event card.\n"))

@@ -415,6 +415,13 @@ def editorial_citation_lines(unit):
         for number, citation in enumerate(citations, 1)]
 
 
+def exact_passage(part):
+    text = part["text"]
+    heading = part["heading"]
+    context = f"Heading for context only: {heading}\n" if heading and text.split("\n", 1)[0] != heading else ""
+    return f"{context}Exact excerpt from line {part['line']}:\n{text}\n"
+
+
 def editor_context(ds, unit):
     fact = unit.get("_fact", {})
     page = fact.get("page")
@@ -440,7 +447,7 @@ def editor_context(ds, unit):
             ru, russian_query, limit=1, anchor=fact.get("anchor", "") if candidate == page else "") if score]
         parts = sections.passages(en, query, limit=2 if candidate == page else 1, preferred=preferred)
         body.append(f"Candidate: {en_path}")
-        body.extend(part["text"] for _, part in parts)
+        body.extend(exact_passage(part) for _, part in parts)
     return f"Страница редактирования: {page}\n" + "\n".join(body)
 
 
@@ -503,8 +510,7 @@ def _unit_context(ds, u: Dict[str, Any], conf: Dict[str, Any]) -> str:
         content = read_text(ds.result_dir / Path(page).relative_to("docs")) or ""
         parts = sections.passages(content, query_terms)
         L.append(f"Фрагменты {page}:")
-        for _, part in parts:
-            L.extend([part["heading"], part["text"]])
+        L.extend(exact_passage(part) for _, part in parts)
     return "\n".join(L)
 
 

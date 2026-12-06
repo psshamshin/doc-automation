@@ -80,6 +80,8 @@ def main():
                         "heading even if the feature is absent from the old text. If only the behavior is confirmed, "
                         "document that behavior without inventing steps, labels or permissions. Prefer a short "
                         "usable edit over a summary that promises an edit. Keep availability conditions. "
+                        "Copy find from one Exact excerpt. Context headings and adjacent excerpts are not contiguous. "
+                        "For an insertion, use one short unique line as find and preserve that line in replace. "
                         "When the task lists verified citations E1, E2, use them in evidence as objects with a ref field. "
                         "The pipeline resolves those references back to the sources.\n")
     elif kind == "release_notes":
