@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 
 from pipeline import docs as DOCS
-from pipeline.agent.verify import rename_pairs, fit_table, keep_unchanged, locate, match_dash_style
+from pipeline.agent.verify import rename_pairs, enclosing_grid, fit_table, keep_unchanged, locate, match_dash_style, repair_escaped_lines
 
 PAGE = "# Раздел\n\n- Пункт один — первый; \n- Пункт два — второй.\n\nКонец."
 
@@ -48,6 +48,14 @@ class RenamePairsTest(unittest.TestCase):
         self.assertEqual(rename_pairs(find, new), [("Источники событий", "Источники"), ("Картотека", "Картотека и списки")])
 
 
+class EscapedLinesTest(unittest.TestCase):
+    def test_decodes_only_when_the_literal_anchor_is_absent_and_the_match_is_unique(self):
+        find, replace = r"Old\nSection", r"Old\nNew section"
+        self.assertEqual(repair_escaped_lines("Old\nSection", find, replace), ("Old\nSection", "Old\nNew section"))
+        self.assertEqual(repair_escaped_lines(find, find, replace), (find, replace))
+        self.assertEqual(repair_escaped_lines("Old\nSection\nOld\nSection", find, replace), (find, replace))
+
+
 class TableTest(unittest.TestCase):
     FIND = "+------+------+\n| a    | b    |\n+------+------+"
 
@@ -63,6 +71,15 @@ class TableTest(unittest.TestCase):
     def test_shifted_column_is_rejected(self):
         _, problem = fit_table(self.FIND, "+------+------+\n| aaaaaa| b    |\n+------+------+")
         self.assertIn("колонки", problem)
+
+    def test_width_applies_only_to_a_real_grid(self):
+        find = "| a    | b    |"
+        new = "| a    | a longer value |"
+        border = enclosing_grid(self.FIND, find)
+        self.assertTrue(border)
+        self.assertIn("не помещается", fit_table(find, new, border)[1])
+        markdown = "| Name | Value |\n| --- | --- |\n" + find
+        self.assertEqual(fit_table(find, new, enclosing_grid(markdown, find)), (new, None))
 
     def test_text_without_table_is_not_checked(self):
         self.assertEqual(fit_table("просто текст", "другой текст"), ("другой текст", None))

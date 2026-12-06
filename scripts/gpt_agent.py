@@ -7,6 +7,9 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
+
+from translate_edits import translate
 
 MODEL = os.environ.get("DOC_GPT_MODEL", "gpt-6-luna")
 BATCH_SIZE = 4
@@ -24,6 +27,38 @@ def read_packet(task):
     return task + "\n" + "\n".join(windows)[:24000]
 
 
+def ask_model(instruction, payload, fields=None):
+    start = time.monotonic()
+    with tempfile.TemporaryDirectory() as temp:
+        answer = Path(temp) / "response.json"
+        command = ["codex", "exec", "--ephemeral", "--skip-git-repo-check", "--sandbox", "read-only",
+                   "-m", MODEL, "-c", 'model_reasoning_effort="low"', "-o", str(answer), "-"]
+        if fields:
+            row = {"type": "object", "properties": fields, "required": list(fields), "additionalProperties": False}
+            schema = {"type": "object", "properties": {"lines": {"type": "array", "items": row}},
+                      "required": ["lines"], "additionalProperties": False}
+            path = Path(temp) / "schema.json"
+            path.write_text(json.dumps(schema))
+            command[-1:-1] = ["--output-schema", str(path)]
+        subprocess.run(command, cwd=temp, input=instruction + "\n" + json.dumps(payload, ensure_ascii=False),
+                       text=True, check=True, timeout=360)
+        raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", answer.read_text().strip())
+        result, end = json.JSONDecoder().raw_decode(raw)
+        # A few free-form replies append an extra closing brace to a complete object.
+        if raw[end:].strip().strip("}"):
+            raise ValueError("Unexpected text after the JSON response")
+    with Path("model_calls.jsonl").open("a") as log:
+        print(json.dumps({"seconds": round(time.monotonic() - start, 2), "stage":
+                         "translation" if instruction.startswith("Translate the completed") else "draft", "model": MODEL}),
+              file=log)
+    return result
+
+
+def translate_fields(prompt, payload, fields):
+    schema = fields if isinstance(fields, dict) else {key: {"type": "string"} for key in fields}
+    return ask_model(prompt, payload, schema)["lines"]
+
+
 def main():
     task = sys.stdin.read()
     name = re.search(r"Файл ответа: `answers/([\w.-]+)\.json`", task)[1]
@@ -36,13 +71,31 @@ def main():
                    "Для цитаты changelog бери только текст записи, без добавленных меток раздела и тегов. Сводные счетчики в заголовке задания не цитируй как код. Для каждого вывода достаточно одной точной подтверждающей цитаты, если она однозначна. "
                    "Сохраняй доказательства отдельно для каждой задачи. Верни один JSON-объект с ключами ID заданий, "
                    "значения - отдельные ответы по схеме. Не записывай файлы.\n")
-    if kind == "write_doc" and "Страница редактирования:" in task:
-        instruction += ("Редактируй раздел для всех переданных задач за один проход. Верни правки RU и EN "
-                        "для каждой задачи; у разных задач выбирай непересекающиеся фрагменты. "
-                        "Новую операцию можно описать отдельным подразделом. Сохраняй условия проверенного факта.\n")
+    instruction += rules + "\n"
+    if kind == "decide":
+        instruction += "Return the decision with evidence and keep edits empty. Write the summary in English.\n"
+    elif kind in ("write_doc", "stale"):
+        instruction += ("This is the English editorial pass. Return only edits to MD_eng. The next pass translates them. "
+                        "Choose from the supplied candidate sections. A confirmed change may be added next to a related "
+                        "heading even if the feature is absent from the old text. If only the behavior is confirmed, "
+                        "document that behavior without inventing steps, labels or permissions. Prefer a short "
+                        "usable edit over a summary that promises an edit. Keep availability conditions. "
+                        "Copy find from one Exact excerpt. Context headings and adjacent excerpts are not contiguous. "
+                        "For an insertion, use one short unique line as find and preserve that line in replace. "
+                        "When the task lists verified citations E1, E2, use them in evidence as objects with a ref field. "
+                        "The pipeline resolves those references back to the sources.\n")
+    elif kind == "release_notes":
+        instruction += ("This is the English editorial pass. Return en only. A group of source IDs is already fixed in "
+                        "the task packet. Only use those IDs in also_tasks. Do not combine independently listed changes. "
+                        "For successive revisions report the behavior in the final release. Preserve supported roles, "
+                        "availability and configuration. Read final build evidence before stating a build restriction. "
+                        "Historical dev labels alone do not prove a feature is limited to development builds. "
+                        "Where final availability remains unclear, avoid absolute claims about editions. "
+                        "Use natural English and no Cyrillic text.\n")
     cache = Path(".gpt-cache")
     cache.mkdir(exist_ok=True)
-    prefix = MODEL + instruction + rules
+    terminology = [Path(name).read_text() if Path(name).is_file() else "" for name in ("ui_terms.json", "doc_terms.json")]
+    prefix = MODEL + instruction + hashlib.sha256("".join(terminology).encode()).hexdigest()
 
     def cache_file(text):
         return cache / (hashlib.sha256((prefix + text).encode()).hexdigest() + ".json")
@@ -59,7 +112,7 @@ def main():
                                           ensure_ascii=False)
                 except (KeyError, TypeError, ValueError):
                     previous = ""
-                task += "\nИсправь каждую указанную задачу. Обе строки до 200 знаков. Английская строка целиком на английском."
+                task += "\nИсправь каждую указанную задачу. Подготовь английскую строку до 200 знаков. Она должна быть целиком на английском."
             task += "\nПредыдущий ответ для исправления:\n" + previous
     first = read_packet(task)
     page = re.search(r"^Страница редактирования: (.+)$", task, re.M)
@@ -80,30 +133,30 @@ def main():
                 packets[path.stem] = packet
                 if len(packets) == BATCH_SIZE:
                     break
-        with tempfile.TemporaryDirectory() as temp:
-            answer = Path(temp) / "response.json"
-            command = ["codex", "exec", "--ephemeral", "--skip-git-repo-check", "--sandbox", "read-only",
-                       "-m", MODEL, "-c", 'model_reasoning_effort="low"', "-o", str(answer), "-"]
-            if kind == "release_notes":
-                fields = {k: {"type": "string"} for k in ("task", "section", "ru", "en")}
-                fields["category"] = {"type": "string", "enum": ["new", "change", "fix"]}
-                fields["also_tasks"] = {"type": "array", "items": {"type": "string"}}
-                row = {"type": "object", "properties": fields, "required": list(fields), "additionalProperties": False}
-                schema = {"type": "object", "properties": {"lines": {"type": "array", "items": row}},
-                          "required": ["lines"], "additionalProperties": False}
-                schema_file = Path(temp) / "schema.json"
-                schema_file.write_text(json.dumps(schema))
-                command[-1:-1] = ["--output-schema", str(schema_file)]
-            subprocess.run(command, cwd=temp, input=instruction + rules + "\n" + json.dumps(packets, ensure_ascii=False),
-                           text=True, check=True)
-            raw = re.sub(r"^\x60\x60\x60(?:json)?\s*|\s*\x60\x60\x60$", "", answer.read_text().strip())
-            data = json.loads(raw)
-            if len(packets) == 1 and name not in data and ("status" in data or "lines" in data):
+        english_cache = current.with_suffix(".draft.json")
+        fields = None
+        if kind == "release_notes":
+            fields = {k: {"type": "string"} for k in ("task", "section", "en")}
+            fields["category"] = {"type": "string", "enum": ["new", "change", "fix"]}
+            fields["also_tasks"] = {"type": "array", "items": {"type": "string"}}
+        if english_cache.is_file():
+            data = json.loads(english_cache.read_text())
+        else:
+            data = ask_model(instruction, packets, fields)
+            english_cache.write_text(json.dumps(data, ensure_ascii=False, indent=2))
+        terms = json.loads(terminology[0]) if terminology[0] else []
+        glossary = json.loads(terminology[1]) if terminology[1] else {}
+        if kind == "release_notes":
+            data = {name: translate(data, terms, translate_fields, release_notes=True, glossary=glossary)}
+        else:
+            if len(packets) == 1 and name not in data and "status" in data:
                 data = {name: data}
-            for key, packet in packets.items():
-                record = data.get(key, data.get(key.split("__", 1)[0]))
-                if isinstance(record, dict):
-                    cache_file(packet).write_text(json.dumps(record, indent=2, ensure_ascii=False))
+            if kind in ("write_doc", "stale"):
+                data = translate(data, terms, translate_fields, glossary=glossary)
+        for key, packet in packets.items():
+            record = data.get(key, data.get(key.split("__", 1)[0]))
+            if isinstance(record, dict):
+                cache_file(packet).write_text(json.dumps(record, indent=2, ensure_ascii=False))
     data = json.loads(current.read_text())
     target = Path("answers") / (name + ".json")
     temp = target.with_suffix(".tmp")

@@ -26,7 +26,7 @@ from .. import validation as V
 from .. import releases
 from ..common import ROOT, load_json, log, read_text, save_json, save_text
 from .tasks import (CHECKS_ID, PROMPTS, checks_unit, STALE_ID, agent_cmd, build_queue, render_task, stale_unit, unit_dir, allowed_pages, unit_sources,
-                    workspace, index_of, page_plan)
+                    workspace, index_of, page_plan, release_groups)
 from .verify import _ui_vocabulary, Docs, apply_ops, check_answer, rename_pairs, verify_answer, verify_rn
 
 CMD_TRIES = 3                      # запусков команды агента на одно задание при сбое запуска
@@ -59,13 +59,38 @@ def write_task(ds, rec: Dict[str, Any], prompts: Dict[str, str], units_by_id: Di
             shutil.copyfile(src, w / dst)
 
 
-def refresh_workspace(ds, recs: List[Dict[str, Any]], prompts: Dict[str, str], units_by_id: Dict[str, Any]) -> None:
+def write_terminology(ds, w) -> None:
+    labels = {}
+    rows_path = ds.data_dir / "03_i18n_rows.json"
+    if rows_path.is_file():
+        for row in load_json(rows_path)["new"]:
+            language = ds.rules["i18n"]["doc_lang_of_locale"].get(row["locale"])
+            if language in ("eng", "rus"):
+                labels.setdefault((row["file"], row["key"]), {})[language] = row["value"]
+    pairs = sorted({(pair["eng"], pair["rus"]) for pair in labels.values() if set(pair) == {"eng", "rus"}})
+    save_json(w / "ui_terms.json", pairs)
+    glossary = {}
+    for lang in ds.langs:
+        root = ds.result_dir / f"MD_{lang}/docs"
+        for file in sorted(root.rglob("*.md")):
+            content = read_text(file) or ""
+            heading = next((line for line in content.splitlines() if line.startswith("# ")), "").casefold()
+            if "glossary" in heading or "глоссарий" in heading:
+                glossary.setdefault(lang, set()).update(
+                    cells[1].strip() for line in content.splitlines() if (cells := line.split("|"))[0] == ""
+                    and len(cells) >= 3 and re.search(r"[^\W_]", cells[1]))
+    save_json(w / "doc_terms.json", {lang: sorted(terms) for lang, terms in glossary.items()})
+
+
+def refresh_workspace(ds, recs: List[Dict[str, Any]], prompts: Dict[str, str], units_by_id: Dict[str, Any], translation: bool = False) -> None:
     """Собирает папку агента заново: документация, задания, источники. Ответы и progress.md сохраняются."""
     w = workspace(ds)
     for sub in ("docs", "tasks", "sources"):
         if (w / sub).exists():
             shutil.rmtree(w / sub)
     sync_docs(ds)
+    if translation:
+        write_terminology(ds, w)
     (w / "answers").mkdir(parents=True, exist_ok=True)
     if not (w / "progress.md").exists():
         save_text(w / "progress.md", "# Ход работы агента\n\nАгент дописывает сюда строку в начале и в конце каждого задания и на каждом шаге.\n\n")
@@ -98,6 +123,7 @@ def run(ds, units: List[Dict[str, Any]], conf: Dict[str, Any], decisions: Dict[s
         by_id[STALE_ID] = stale_unit(ds, stale, units)
     command = agent_cmd(cmd)
     launch = bool(command) and not dry_run
+    translation = launch and Path(command[-1]).name == "gpt_agent.py"
     w = workspace(ds)
     qpath = ds.agent_dir / "queue.json"
     prev_q = load_json(qpath) if qpath.is_file() else {}
@@ -131,6 +157,7 @@ def run(ds, units: List[Dict[str, Any]], conf: Dict[str, Any], decisions: Dict[s
             if rec.get("retry_of") or rec["kind"] == "checks":
                 docs.save()
                 sync_docs(ds)
+                prompts[rec["id"]] = render_task(ds, rec, by_id, conf, final)
             write_task(ds, rec, prompts, by_id)
             t0 = time.time()
             err = None
@@ -164,7 +191,7 @@ def run(ds, units: List[Dict[str, Any]], conf: Dict[str, Any], decisions: Dict[s
         if rec["kind"] != "release_notes" and path.is_file() and old.get("answer_sha") == _digest(path) \
                 and old.get("status") in ("done", "unknown", "dropped", "partial", "no_edits") and not redo:
             rec.update({k: old[k] for k in ("status", "note", "problems", "applied", "decision", "steps", "questions",
-                                            "summary", "approx", "seconds", "renames") if k in old})
+                                            "summary", "approx", "seconds", "renames", "decision_evidence") if k in old})
             rec["answer_sha"] = old["answer_sha"]
             return
         if rec["kind"] == "write_doc" and not allowed_pages(ds, by_id[rec["unit"]]):
@@ -195,6 +222,7 @@ def run(ds, units: List[Dict[str, Any]], conf: Dict[str, Any], decisions: Dict[s
                             for o in ops for a, b in rename_pairs(o["find"], o["replace"])])
         if rec["kind"] == "decide" and not v["decision_problems"] and a["status"] == "done":
             rec["decision"] = a.get("decision")
+            rec["decision_evidence"] = v["decision_evidence"]
         if v["problems"]:
             rec.update(status="partial" if ops else "rejected", problems=v["problems"],
                        note="; ".join(v["problems"][:2]) + (f"; и еще: {len(v['problems']) - 2}" if len(v["problems"]) > 2 else ""))
@@ -224,7 +252,7 @@ def run(ds, units: List[Dict[str, Any]], conf: Dict[str, Any], decisions: Dict[s
         return rs[-1]
 
     if launch:                                    # агент запускается в своей папке: она должна быть собрана до запуска
-        refresh_workspace(ds, [new_rec(b) for b in queue], prompts, by_id)
+        refresh_workspace(ds, [new_rec(b) for b in queue], prompts, by_id, translation)
 
     # --- решения и правки по задачам, затем устаревшие названия
     pending_decide = False
@@ -238,6 +266,7 @@ def run(ds, units: List[Dict[str, Any]], conf: Dict[str, Any], decisions: Dict[s
             elif last["status"] == "done" and last.get("decision"):
                 uid = base["unit"]
                 by_id[uid]["_decision_summary"] = last.get("summary", "")
+                by_id[uid]["_decision_evidence"] = last.get("decision_evidence", [])
                 row = by_id[uid].get("_fact", {})
                 final[uid] = last["decision"]
                 if row.get("rn") == "include" and final[uid] in ("screens", "skip"):
@@ -307,7 +336,13 @@ def run(ds, units: List[Dict[str, Any]], conf: Dict[str, Any], decisions: Dict[s
         expected = [u["id"] for u in units if final.get(u["id"]) in ("doc", "rn", "langs")
                     and u.get("_fact", {}).get("rn", "include") == "include"
                     and u["id"] not in rn_lines and u["id"] not in rn_skipped]
-        v = verify_rn(a, expected)
+        groups = release_groups(by_id, {uid: final[uid] for uid in expected})
+        rows = a.get("lines") or []
+        if translation:
+            for row in rows:
+                if isinstance(row, dict) and isinstance(row.get("task"), str):
+                    row["also_tasks"] = groups.get(row["task"], [])
+        v = verify_rn({"lines": rows}, expected)
         rn_lines.update(v["lines"])
         rn_skipped.update(v["skipped"])
         what = "файлы RU и EN собраны кодом"
@@ -358,7 +393,7 @@ def run(ds, units: List[Dict[str, Any]], conf: Dict[str, Any], decisions: Dict[s
     for r in recs:
         if r["unit"] in by_id or r["unit"] is None:
             prompts[r["id"]] = render_task(ds, r, by_id, conf, final)
-    refresh_workspace(ds, recs, prompts, by_id)
+    refresh_workspace(ds, recs, prompts, by_id, translation)
     ds.agent_dir.mkdir(parents=True, exist_ok=True)
     if (w / "progress.md").is_file():
         shutil.copyfile(w / "progress.md", ds.agent_dir / "progress.md")
