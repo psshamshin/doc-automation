@@ -51,6 +51,18 @@ class TermsTest(unittest.TestCase):
         find, new = FLOW.ru_span(lines, 4, 5, "New para.")
         self.assertEqual("\n".join(lines).replace(find, new, 1), "# T\n\nPara one.\n\nNew para.\n\nNext.")
         self.assertEqual(FLOW.ru_span(lines, 3, 3, "Para one!"), ("Para one.", "Para one!"))
+        rep = ["| a |", "| x |", "| b |", "| x |"]                    # повтор: добавляются соседние строки
+        find, new = FLOW.ru_span(rep, 4, 4, "| y |", "\n".join(rep))
+        self.assertEqual((find, new), ("| b |\n| x |", "| b |\n| y |"))
+
+    def test_release_note_groups_by_section_and_category(self):
+        lines = [{"id": "A", "version": "1.1.0", "category": "fix", "section": "p.md", "text": "a"},
+                 {"id": "B", "version": "1.0.0", "category": "new", "section": "general", "text": "b"},
+                 {"id": "C", "version": "1.2.0", "category": "new", "section": "p.md", "text": "c"},
+                 {"id": "D", "version": "1.3.0", "category": "fix", "section": "p.md", "text": "d"}]
+        g = FLOW.rn_groups(lines)
+        self.assertEqual([(x["section"], x["category"], [y["id"] for y in x["lines"]]) for x in g],
+                         [("p.md", "new", ["C"]), ("p.md", "fix", ["A", "D"]), ("general", "new", ["B"])])
 
     def test_last_version_orders_numerically(self):
         task = {"changelog": [{"version": "2.9.1"}, {"version": "2.10.0"}, {"version": "2.7.8"}]}
@@ -90,7 +102,7 @@ class CollectTest(unittest.TestCase):
         self.assertEqual(sorted(lib.pages), ["guide/010_Page.md", "includes/end.md"])
 
 
-def fake_ask(self, stage, instruction, payload, schema, tries=2):
+def fake_ask(self, stage, instruction, payload, schema, tries=2, effort=""):
     """Заглушка модели: каждая задача - правка первой строки первого раздела английской страницы и строка RN."""
     if stage == "draft":
         rows = []
@@ -115,8 +127,8 @@ def fake_ask(self, stage, instruction, payload, schema, tries=2):
     if stage == "retry":
         return {"tasks": []}
     if stage == "rn":
-        return {"lines": [{"ids": [x["id"]], "category": x["category"], "section": x["section"], "text": x["text"]}
-                          for x in payload["lines"]]}
+        return {"lines": [{"ids": [x["id"]], "category": g["category"], "section": g["section"], "text": x["text"]}
+                          for g in payload["groups"] for x in g["lines"]]}
     if stage == "rn_translate":
         return {"lines": [{"n": x["n"], "ru": "Изменение тёмной темы " + x["text"]} for x in payload["lines"]]}
     raise AssertionError(stage)
@@ -164,6 +176,19 @@ class FlowTest(Workdir):
         self.assertTrue(any("not a UI label" in p for p in probs), probs)
         ok, probs = ed.check("eng", page, "\n", "x")
         self.assertIsNone(ok)
+
+    def test_russian_label_without_yo_matches_interface_label(self):
+        with mock.patch.object(LLM.Client, "ask", fake_ask):
+            self.cli("run")
+        from pipeline.layout import Dataset
+        ed = FLOW.Editor(Dataset(str(self.data), out=str(self.out)), {})
+        ed.vocab["rus"] = set(ed.vocab.get("rus", set())) | {"Всё равно добавить"}
+        ed.vocab_folded["rus"] = {FLOW.no_yo(v) for v in ed.vocab["rus"]}
+        page = "user-manual/100_Orders.md"
+        line = next(l for l in ed.docs.text(ed.key("rus", page)).splitlines() if l.strip() and not l.startswith("#"))
+        ok, probs = ed.check("rus", page, line, line + "\n\nНажмите «Все равно добавить».")
+        self.assertIsNotNone(ok, probs)
+        self.assertNotIn("ё", ok[1])
 
     def test_editor_widens_edit_inside_table_cell_to_whole_rows(self):
         with mock.patch.object(LLM.Client, "ask", fake_ask):
