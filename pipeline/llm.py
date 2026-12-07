@@ -28,6 +28,14 @@ class LLMError(Exception):
     pass
 
 
+class LimitError(Exception):
+    """Исчерпан лимит модели (подписки или API). Прогон останавливается: продолжать без модели - значит записать
+    неполный результат. Полученные ответы остаются в кэше, повторный запуск в той же папке их не повторяет."""
+
+
+LIMIT_RE = re.compile(r"hit your .{0,40}limit|usage limit|rate.?limit|limit reached|quota", re.I)
+
+
 def backend() -> str:
     name = os.environ.get("DOC_LLM")
     if name:
@@ -60,7 +68,10 @@ def _claude(instruction: str, payload: str, schema: Dict[str, Any], cwd: str, ef
     except ValueError:
         raise LLMError(f"claude: нет JSON в ответе (код {run.returncode}): {run.stderr[-500:] or run.stdout[-500:]}")
     if out.get("is_error") or out.get("structured_output") is None:
-        raise LLMError(f"claude: {out.get('subtype')} {str(out.get('result'))[:300]}")
+        msg = str(out.get("result"))[:300]
+        if LIMIT_RE.search(msg) or out.get("api_error_status") == 429:
+            raise LimitError(f"claude: {msg}")
+        raise LLMError(f"claude: {out.get('subtype')} {msg}")
     u = out.get("usage", {})
     return {"answer": out["structured_output"],
             "usage": {"input": u.get("input_tokens", 0) + u.get("cache_creation_input_tokens", 0) + u.get("cache_read_input_tokens", 0),
@@ -75,6 +86,8 @@ def _codex(instruction: str, payload: str, schema: Dict[str, Any], cwd: str, eff
            "-c", f'model_reasoning_effort="{effort or "low"}"', "--output-schema", str(sp), "-o", str(op), "-"]
     run = subprocess.run(cmd, input=instruction + "\n\n" + payload, text=True, capture_output=True, cwd=cwd, timeout=TIMEOUT)
     if run.returncode != 0 or not op.is_file():
+        if LIMIT_RE.search(run.stderr[-2000:]):
+            raise LimitError(f"codex: {run.stderr[-300:]}")
         raise LLMError(f"codex: код {run.returncode}: {run.stderr[-500:]}")
     m = re.search(r"tokens used\s*\n?\s*([\d,]+)", run.stderr)
     total = int(m.group(1).replace(",", "")) if m else 0
@@ -105,6 +118,9 @@ class Client:
             try:
                 with tempfile.TemporaryDirectory() as cwd:
                     res = (_claude if backend() == "claude" else _codex)(instruction, text, schema, cwd, effort, mdl)
+            except LimitError as e:
+                self._log({"stage": stage, "ok": False, "error": str(e)[:300], "seconds": round(time.monotonic() - start, 1)})
+                raise
             except (LLMError, subprocess.TimeoutExpired, ValueError) as e:
                 last = e
                 self._log({"stage": stage, "ok": False, "error": str(e)[:300], "seconds": round(time.monotonic() - start, 1)})

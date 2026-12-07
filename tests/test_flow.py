@@ -91,6 +91,23 @@ class CollectTest(unittest.TestCase):
         self.assertIn('added package.json vlabs = {"locales":["en","es"]}', out)
         self.assertFalse(any("VITE_API" in l or "version" in l or "dependencies" in l for l in out), out)
 
+    def test_undocumented_labels_are_short_labels_missing_from_the_guide(self):
+        labels = [{"en": "English"}, {"en": "Add to list"}, {"en": "Save"}, {"en": "List was deleted."},
+                  {"en": "{{count}} lists"}, {"en": "A very long sentence with many words in it"}]
+        self.assertEqual(DOS.undocumented(labels, "click save to keep the card."), ["English", "Add to list"])
+
+    def test_other_product_needs_evidence_beyond_jira(self):
+        def unit(rule, files, summary="[other] Fix", text="Fixed sorting"):
+            return {"decision": {"product": {"value": "other", "rule": rule, "reasons": ["x"]},
+                                 "visibility": {"value": "visible", "rule": "Г1", "reasons": []}},
+                    "files": files, "jira": {"summary": summary}, "entries": [{"text": text}]}
+        prof = {"short": "DEMO 3"}
+        unused = [{"path": "pkg/a.ts", "relevant": True, "reachable_from_app": False, "category": "source"}]
+        self.assertIsNone(DOS.prefilter(unit("В2", []), prof))                       # кода нет: решает модель
+        self.assertIsNotNone(DOS.prefilter(unit("В6", unused), prof))                # код есть, приложение его не использует
+        self.assertIsNone(DOS.prefilter(unit("В6", unused, summary="Settings page in Demo 3"), prof))   # задача называет продукт
+        self.assertTrue(DOS.unconfirmed(unit("В2", []), prof))
+
     def test_library_reads_files_included_into_guide_pages(self):
         root = self.tmp / "MD_eng/docs"
         (root / "guide").mkdir(parents=True)
@@ -161,6 +178,37 @@ class FlowTest(Workdir):
         rt = json.loads((self.out / P.OUT_AGENT / "runtime.json").read_text(encoding="utf-8"))
         self.assertEqual(rt["counts"]["edits_en"], sum(len(r["en"]) for r in res["tasks"].values()))
         self.assertTrue((self.out / P.OUT_AGENT / "dossiers.json").is_file())
+
+    def test_task_missing_from_batch_answer_is_asked_again(self):
+        seen = []
+
+        def forgetful(self_, stage, instruction, payload, schema, tries=2, effort=""):
+            if stage == "draft":
+                ids = [t["id"] for t in payload["tasks"]]
+                seen.append(ids)
+                if len(seen) == 1:                       # первый ответ теряет последнюю задачу пакета
+                    payload = dict(payload, tasks=payload["tasks"][:-1])
+            return fake_ask(self_, stage, instruction, payload, schema, tries)
+        with mock.patch.object(LLM.Client, "ask", forgetful):
+            self.cli("run")
+        res = json.loads((self.out / P.OUT_AGENT / "result.json").read_text(encoding="utf-8"))
+        self.assertEqual(len(seen), 2, seen)
+        self.assertEqual(seen[1], seen[0][-1:])
+        self.assertNotIn("missing", {r["decision"] for r in res["tasks"].values()})
+
+    def test_model_limit_stops_the_run_and_keeps_the_answer_cache(self):
+        def limited(self_, stage, instruction, payload, schema, tries=2, effort=""):
+            if stage.startswith("translate"):
+                raise LLM.LimitError("claude: You've hit your limit")
+            return fake_ask(self_, stage, instruction, payload, schema, tries)
+        (self.out / P.OUT_AGENT / "cache").mkdir(parents=True)
+        (self.out / P.OUT_AGENT / "cache" / "draft-x.json").write_text("{}", encoding="utf-8")
+        with mock.patch.object(LLM.Client, "ask", limited):
+            with self.assertRaises(SystemExit) as cm:
+                self.cli("run")
+        self.assertEqual(cm.exception.code, 3)
+        self.assertTrue((self.out / P.OUT_AGENT / "cache" / "draft-x.json").is_file())   # кэш не стерт пересборкой
+        self.assertFalse((self.out / P.OUT_AGENT / "result.json").is_file())             # неполный результат не записан
 
     def test_editor_rejects_unknown_quoted_label_and_ambiguous_find(self):
         with mock.patch.object(LLM.Client, "ask", fake_ask):

@@ -2,7 +2,8 @@
 
     python3 scripts/evaluate.py <папка прогона> --base <docs/src прошлого релиза> --reference <docs/src техписа> [--judge]
 
-Страницы: какие страницы руководств поменял техпис и какие из них поменял пайплайн (по обоим языкам). Близость текста:
+Страницы: какие страницы руководств поменял техпис и какие из них поменял пайплайн (по обоим языкам). Фрагменты: каждое
+изменение техписа на странице и доля его новых слов в тексте, добавленном прогоном (покрыт от 0.3). Близость текста:
 доля слов, добавленных техписом на странице, которые есть и в добавленном пайплайном тексте. Release notes: с --judge
 модель-судья (DOC_JUDGE_MODEL, по умолчанию sonnet) отмечает, какие пункты техписа раскрыты в release notes прогона
 (да, частично, нет). Затраты берутся из журналов прогона: нового потока (agent/runtime.json) или прежнего.
@@ -74,6 +75,31 @@ def page_metrics(base: Path, ref: Path, out: Path):
                      "per_page": {p: overlap.get(p, 0.0) for p in sorted(ref_changed)},
                      "only_ours": sorted(set(our_changed) - set(ref_changed))}
     return res
+
+
+def hunks(base: Path, ref: Path, out: Path, lang: str, threshold: float = 0.3):
+    """Фрагменты изменений техписа и их покрытие прогоном: доля новых слов фрагмента, которые есть в тексте,
+    добавленном прогоном на той же странице. Фрагмент покрыт при доле от threshold."""
+    b, r, o = pages(base, lang), pages(ref, lang), pages(out, lang)
+    used = {posixpath.normpath(posixpath.join(posixpath.dirname(p), inc)) for p, text in b.items()
+            for inc in INCLUDE_RE.findall(text)}
+    rows = []
+    for p, text in sorted(b.items()):
+        if SKIP_PAGES.search(p) or (p.startswith("includes/") and p not in used) or r.get(p, text) == text:
+            continue
+        a, rb = text.splitlines(), r[p].splitlines()
+        ow = words(added(text, o.get(p, text)))
+        for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, rb, autojunk=False).get_opcodes():
+            if tag == "equal":
+                continue
+            aw = words("\n".join(rb[j1:j2])) - words("\n".join(a[i1:i2]))
+            if len(aw) < 4:
+                continue
+            cov = round(len(aw & ow) / len(aw), 2)
+            rows.append({"page": p, "line": i1 + 1, "coverage": cov, "text": " ".join("\n".join(rb[j1:j2]).split())[:160]})
+    covered = [x for x in rows if x["coverage"] >= threshold]
+    return {"total": len(rows), "covered": len(covered), "share": round(len(covered) / max(1, len(rows)), 2),
+            "missed": [f"{x['page']}:{x['line']} {x['coverage']} {x['text']}" for x in rows if x["coverage"] < threshold]}
 
 
 def rn_items(path: Path):
@@ -152,7 +178,8 @@ def main():
     a = ap.parse_args()
     run = Path(a.run).expanduser().resolve()
     base, ref, out = Path(a.base).expanduser(), Path(a.reference).expanduser(), run / "result"
-    rep = {"run": str(run), "costs": costs(run), "pages": page_metrics(base, ref, out)}
+    rep = {"run": str(run), "costs": costs(run), "pages": page_metrics(base, ref, out),
+           "hunks": {lang: hunks(base, ref, out, lang) for lang in ("eng", "rus")}}
     rn = sorted((out / "MD_rus/docs/release-notes").glob("3*.md")) if (out / "MD_rus/docs/release-notes").is_dir() else []
     ref_rn = ref / "MD_rus/docs/release-notes"
     name = None
@@ -169,6 +196,9 @@ def main():
         x = pr[lang]
         print(f"  {lang}: страниц техписа {x['ref_pages']}, задето {x['both']} (recall {x['recall']}), наших {x['our_pages']} "
               f"(precision {x['precision']}), слова техписа в нашем тексте {x['word_recall']}")
+    for lang in ("eng", "rus"):
+        h = rep["hunks"][lang]
+        print(f"  {lang}: фрагментов техписа {h['total']}, покрыто {h['covered']} ({h['share']})")
     if "release_notes" in rep:
         r = rep["release_notes"]
         print(f"  RN: пунктов техписа {r['reference']}, да {r['yes']}, частично {r['partial']}, оценка {r['score']}; "

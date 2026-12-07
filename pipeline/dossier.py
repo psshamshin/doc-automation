@@ -26,7 +26,7 @@ CODE_HINT = re.compile(r"<[A-Z]\w+|label|title|placeholder|tooltip|disabled|requ
 DEV_WORDS = re.compile(r"\bdev\b|dev-|гейт|feature.?flag|только в dev|production|всех сборках", re.I)
 SECTION_CHARS = 3500
 MAX_UI = 30
-MAX_CODE_LINES = 24
+MAX_CODE_LINES = 60
 MAX_PAGES = 3
 
 
@@ -201,30 +201,100 @@ def pairs_for(pairs: Dict[str, List[str]], text: str, limit: int = 40) -> List[D
 
 # ---------------------------------------------------------------- код
 
-def code_lines(unit: Dict[str, Any], data_dir: Path) -> List[str]:
-    """Значимые строки патчей исходников задачи: разметка, подписи, маршруты, права, условия."""
+COMMENT_RE = re.compile(r"^\s*(//|/\*|\*|#)\s*\S+(\s+\S+){2,}")
+NOISE_RE = re.compile(r"^\s*(import\b|export\s+\*|\}|\)|\]|;|//\s*eslint|/\*\s*eslint)|^\s*$")
+FORMAT_RE = re.compile(r"JSON\.parse|typeof\s|\.test\(|[<>]=?\s*\d|===?\s*['\"\d]|\bdefault\b|\bmax\w*|\bmin\w*|"
+                       r"\brequired\b|\bvalidat|\bconfig\b|\benv\b|import\.meta\.env|process\.env", re.I)
+
+
+def _ident_words(line: str) -> set:
+    """Слова идентификаторов строки кода: camelCase и snake_case разбиваются на части."""
+    parts = re.findall(r"[A-Za-z][a-z]+|[A-Z]{2,}(?![a-z])|[а-яё]{3,}", line)
+    return {w.casefold()[:6] for w in parts if len(w) >= 3}
+
+
+def code_lines(unit: Dict[str, Any], data_dir: Path, limit: int = MAX_CODE_LINES, per_file: int = 20) -> List[str]:
+    """Самые содержательные строки патчей исходников задачи. Строка ценится, если это комментарий с пояснением,
+    подпись или разметка интерфейса (CODE_HINT), условие, проверка или формат настройки (FORMAT_RE), и если ее
+    идентификаторы совпадают со словами задачи (Jira, чейнджлог). Бюджет делится между всеми файлами задачи по кругу,
+    чтобы файл с форматом настройки или правилом не терялся за первыми файлами."""
     files = [f for f in unit["files"] if f.get("relevant") and f.get("patch") and f["category"] == "source"]
     files.sort(key=lambda f: (not f.get("reachable_from_app"), f["path"]))
-    out: List[str] = []
-    for f in files[:8]:
+    jira = unit.get("jira") or {}
+    task_words = _ident_words(" ".join([jira.get("summary") or "", jira.get("description") or ""] + [e["text"] for e in unit["entries"]]))
+    task_words |= {w.casefold()[:6] for w in re.findall(r"[A-Za-z]{3,}", " ".join(e["text"] for e in unit["entries"]))}
+    ranked: List[Tuple[str, List[str]]] = []
+    for f in files[:24]:
         text = read_text(data_dir / "code" / f["patch"]) or ""
-        picked = [l.strip()[:180] for l in text.splitlines()
-                  if l[:1] in "+-" and not l.startswith(("+++", "---")) and len(l.strip()) > 8 and CODE_HINT.search(l)]
-        if picked:
-            out.append(f"{f['path']}:")
-            out += ["  " + l for l in picked[:6]]
-        if len(out) >= MAX_CODE_LINES:
-            break
-    return out[:MAX_CODE_LINES]
+        scored = []
+        for n, l in enumerate(text.splitlines()):
+            if l[:1] not in "+-" or l.startswith(("+++", "---")):
+                continue
+            body = l[1:]
+            if NOISE_RE.search(body) or len(body.strip()) < 6:
+                continue
+            s = (3 if COMMENT_RE.search(body) else 0) + (2 if CODE_HINT.search(body) else 0) + (2 if FORMAT_RE.search(body) else 0)
+            s += min(3, len(_ident_words(body) & task_words))
+            s += 0 if l[0] == "+" else -1                   # удаленные строки ценнее как контекст, чем как факт
+            if s >= 2:
+                scored.append((s, n, l.strip()[:180]))
+        if scored:
+            best = sorted(scored, key=lambda x: (-x[0], x[1]))[:per_file]
+            ranked.append((f["path"], [l for _, _, l in sorted(best, key=lambda x: x[1])]))
+    out: List[str] = []
+    taken = {p: 0 for p, _ in ranked}
+    while len(out) < limit and any(taken[p] < len(ls) for p, ls in ranked):
+        for p, ls in ranked:                                # по кругу: по две строки из каждого файла за проход
+            for l in ls[taken[p]:taken[p] + 2]:
+                out.append((p, l))
+            taken[p] = min(len(ls), taken[p] + 2)
+    lines: List[str] = []
+    for p, _ in ranked:                                     # вывод сгруппирован по файлам
+        own = [l for q, l in out[:limit] if q == p]
+        if own:
+            lines += [f"{p}:"] + ["  " + l for l in own]
+    return lines
 
 
 # ---------------------------------------------------------------- досье
 
-def prefilter(unit: Dict[str, Any]) -> Optional[str]:
+def undocumented(labels: List[Dict[str, Any]], en_docs: str, limit: int = 20) -> List[str]:
+    """Короткие подписи экрана задачи (кнопки, поля, пункты), которых нет ни на одной странице руководства: признак
+    элемента, который руководство еще не описывает. Сообщения, шаблоны и длинные фразы не берутся."""
+    out: List[str] = []
+    for x in labels:
+        en = clean(x.get("en"))
+        if not en or "{{" in en or "{" in en or en.endswith((".", "!", "?", ":")) or len(en.split()) > 5 or len(en) < 3:
+            continue
+        if en.casefold() not in en_docs and en not in out:
+            out.append(en)
+    return out[:limit]
+
+
+def names_product(unit: Dict[str, Any], profile: Optional[Dict[str, Any]]) -> bool:
+    """Название задачи в Jira или запись чейнджлога прямо называет продукт профиля (short, например «POINT 3»)."""
+    short = (profile or {}).get("short", "")
+    if not short:
+        return False
+    rx = re.compile(r"(?<![\w])" + r"\s*".join(re.escape(w) for w in short.split()) + r"(?![\w])", re.I)
+    text = " ".join([((unit.get("jira") or {}).get("summary") or "")] + [e["text"] for e in unit["entries"]])
+    return bool(rx.search(text))
+
+
+def unconfirmed(unit: Dict[str, Any], profile: Optional[Dict[str, Any]] = None) -> bool:
+    """Другой продукт не доказан: его назвала только Jira, а код задачи не найден, или задача прямо называет продукт
+    профиля. Общий код (пакеты нескольких продуктов) часто меняется задачами с меткой другого продукта, а привязка
+    файлов к задаче бывает неполной, поэтому такую задачу решает модель."""
+    d = unit["decision"]["product"]
+    return d["value"] == "other" and ((d["rule"] == "В2" and not any(f.get("relevant") for f in unit["files"]))
+                                      or names_product(unit, profile))
+
+
+def prefilter(unit: Dict[str, Any], profile: Optional[Dict[str, Any]] = None) -> Optional[str]:
     """Причина отбросить задачу без модели или None. Только надежные случаи."""
     d = unit["decision"]
     reach = any(f.get("relevant") and f.get("reachable_from_app") and f["category"] == "source" for f in unit["files"])
-    if d["product"]["value"] == "other" and not reach:
+    if d["product"]["value"] == "other" and not reach and not unconfirmed(unit, profile):
         return f"другой продукт ({d['product']['rule']}: {'; '.join(d['product']['reasons'])[:160]})"
     if d["visibility"]["value"] == "not_visible" and d["visibility"]["rule"] == "Г4":
         return f"не видно пользователю (Г4: {'; '.join(d['visibility']['reasons'])[:160]})"
@@ -236,7 +306,9 @@ def related(uid: str, units: List[Dict[str, Any]], limit: int = 4) -> List[Dict[
     (например, задача, которая снимает ограничение сборки) и не описывать одно изменение дважды."""
     me = next(u for u in units if u["id"] == uid)
     files = {f["path"] for f in me["files"] if f.get("relevant") and f["category"] in ("source", "i18n")}
-    tags = {t for e in me["entries"] for t in e["tags"] if t not in ("monokit", "point3", "point", "shared")}
+    df = Counter(t for u in units for t in {t for e in u["entries"] for t in e["tags"]})
+    common_tags = {t for t, c in df.items() if c > max(3, 0.15 * len(units))}    # теги пакетов и продукта ничего не связывают
+    tags = {t for e in me["entries"] for t in e["tags"]} - common_tags
     scored = []
     for u in units:
         if u["id"] == uid:
@@ -273,9 +345,10 @@ def _package(app: Path) -> Dict[str, str]:
 
 
 def deploy_config(old_root: Path, new_root: Path, app_dir: str, limit: int = 30) -> List[str]:
-    """Что изменилось в настройках поставки приложения между версиями: переменные окружения сборки (.env) и собственные
-    поля package.json приложения (без зависимостей и скриптов). Это параметры, которые задает тот, кто собирает или
-    разворачивает продукт: название, логотипы, языки интерфейса, включение функций. Код задач их часто не упоминает."""
+    """Что изменилось в параметрах сборки приложения между версиями: переменные .env исходников и собственные поля
+    package.json приложения (без зависимостей и скриптов). Это параметры, с которыми собирается поставка: название,
+    логотипы, языки интерфейса, включенные функции. Клиент их не задает (он получает готовую сборку), поэтому для
+    документации важно их действие для пользователя, а не сами параметры. Код задач их часто не упоминает."""
     out = []
     for read in (_env, _package):
         a, b = read(old_root / app_dir), read(new_root / app_dir)
@@ -297,7 +370,7 @@ def build(ds, units: List[Dict[str, Any]]) -> Dict[str, Any]:
     lib = Library(ds.result_dir, ds.profile["guide_dirs"])
     tasks, skipped = {}, {}
     for u in units:
-        why = prefilter(u)
+        why = prefilter(u, ds.profile)
         if why:
             skipped[u["id"]] = why
             continue
@@ -323,7 +396,12 @@ def build(ds, units: List[Dict[str, Any]]) -> Dict[str, Any]:
             "code": code_lines(u, data),
             "code_files": {"changed": len(files),
                            "used_by_app": sum(1 for f in u["files"] if f.get("relevant") and f.get("reachable_from_app"))},
-            "rules": f"product: {'this product' if d['product']['value'] == 'point2' else d['product']['value']} ({d['product']['rule']}); visibility: {d['visibility']['value']} "
+            "rules": ("product: not confirmed (rules point to another product, but the evidence is weak: the task names this "
+                      "product or its code was not found; it may change code shared by several products: decide by whether "
+                      "this product has the feature); "
+                      if unconfirmed(u, ds.profile) else
+                      f"product: {'this product' if d['product']['value'] == 'point2' else d['product']['value']} ({d['product']['rule']}); ")
+                     + f"visibility: {d['visibility']['value']} "
                      f"({d['visibility']['rule']}: {'; '.join(d['visibility']['reasons'])[:140]})",
             "pages": [{"page": f["path"], "sections": f["sections"]} for f in found],
         }
@@ -332,8 +410,10 @@ def build(ds, units: List[Dict[str, Any]]) -> Dict[str, Any]:
                                       "; ".join(f"{g['path']}:{g['line']} {g['code'][:160]}" for g in gates[:10])
                                       if gates else "the final code has no dev-only conditions: everything is in the release build")
         tasks[u["id"]] = dossier
+    en_docs = " ".join(" ".join(pp["eng"].text.split()) for pp in lib.pages.values() if "eng" in pp).casefold()
     for uid, d in tasks.items():
         d["related"] = related(uid, units)
+        d["undocumented_labels"] = undocumented(d["ui_labels"] + d["screen_labels"], en_docs)
     ru_docs = "\n".join(pp["rus"].text for pp in lib.pages.values() if "rus" in pp)
     config = deploy_config(ds.slot(P.SLOT_CODE_OLD), ds.slot(P.SLOT_CODE_NEW), ds.profile["app_dir"]) \
         if ds.has(P.SLOT_CODE_OLD) and ds.has(P.SLOT_CODE_NEW) else []
