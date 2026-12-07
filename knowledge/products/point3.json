@@ -14,7 +14,8 @@
   "ui_version_regex": "(`SECURE_UI_TAG`[^\\n]*?`)(\\d+\\.\\d+\\.\\d+)",
   "guide_dirs": [
     "operator-manual",
-    "admin-manual"
+    "admin-manual",
+    "installation-manual"
   ],
   "doc_map": "knowledge/doc_map_point3.json",
   "product": {

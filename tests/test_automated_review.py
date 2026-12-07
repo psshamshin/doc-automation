@@ -15,7 +15,7 @@ class AutomatedReviewTest(Workdir):
         for slot, folder in config["snapshots"].items():
             (self.data / slot).rename(self.data / folder)
         manifest.write_text(json.dumps(config))
-        self.cli("run", "--dry-run")
+        self.cli("run", "--legacy", "--dry-run")
         self.assertIn("Проверено: [ ]", (self.out / "review.md").read_text())
         queue = json.loads((self.out / "agent/queue.json").read_text())
         self.assertTrue(any(item["kind"] == "decide" for item in queue["items"]))

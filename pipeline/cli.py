@@ -24,7 +24,8 @@ from . import agent as AG
 from . import checks as CHK
 from . import confidence as CONF
 from . import draft as DRAFT
-from . import facts, provenance, page_batch
+from . import facts
+from . import llm as LLM, provenance, page_batch
 from . import product as P
 from . import releases as R
 from . import run as RUN
@@ -75,8 +76,11 @@ def cmd_collect(ds: Dataset, args) -> None:
         for c in R.remember(ds.knowledge_path, [{"release": v["release"], "ui": v["ui_new"], "date": v["release_date"]}], ds.profile["name"]):
             log(f"база знаний: {c}")
     if args.force:                           # результат пересоздается: прошлая работа агента к нему уже не относится
-        for d in (ds.agent_dir, AG.workspace(ds)):
-            shutil.rmtree(d, ignore_errors=True)
+        shutil.rmtree(AG.workspace(ds), ignore_errors=True)
+        for x in (ds.agent_dir.iterdir() if ds.agent_dir.is_dir() else []):
+            if x.name == "cache":                # ответы модели по точному тексту запроса: после остановки по лимиту
+                continue                         # повторный запуск не тратит вызовы на уже полученные ответы
+            shutil.rmtree(x, ignore_errors=True) if x.is_dir() else x.unlink()
     RUN.step_collect(ds)
     RUN.step_classify(ds)
     RUN.step_docs_index(ds)
@@ -196,14 +200,27 @@ def cmd_learn(ds: Dataset, args) -> None:
 
 
 def cmd_run(ds, args):
+    """Полный прогон: сбор, пакетный английский черновик, проверка, перевод на русский, release notes, проверки."""
+    args.force = True                                   # каждый прогон начинается с чистой копии документации
     cmd_collect(ds, args)
     if ds.reference_exposed():
         raise DatasetError("Для запуска нужен каталог результата без эталона.")
-    if not args.dry_run:
-        facts.run(ds, args)
-    if not args.cmd and not AG.agent_cmd(None):
-        args.cmd = shlex.join([sys.executable, str(ds.base / "scripts" / "gpt_agent.py")])
-    cmd_agent(ds, args)
+    if args.legacy:
+        if not args.dry_run:
+            facts.run(ds, args)
+        if not args.cmd and not AG.agent_cmd(None):
+            args.cmd = shlex.join([sys.executable, str(ds.base / "scripts" / "gpt_agent.py")])
+        cmd_agent(ds, args)
+        return
+    from . import flow
+    out = flow.run(ds, dry_run=args.dry_run)
+    if args.dry_run:
+        return
+    save_json(ds.agent_dir / "final_decisions.json", out["decisions"])
+    run_doc_checks(ds, out["decisions"])
+    rt = out["runtime"]
+    log(f"модель: вызовов {rt['llm']['calls']}, токенов {rt['llm']['input']} + {rt['llm']['output']}, ${rt['llm']['cost_usd']}; "
+        f"журнал: {ds.agent_dir / 'summary.md'}")
 
 
 COMMANDS = {"run": cmd_run, "facts": facts.run, "collect": cmd_collect, "check": cmd_check, "agent": cmd_agent, "compare": cmd_compare, "versions": cmd_versions, "learn": cmd_learn}
@@ -223,6 +240,7 @@ def main(argv: Optional[List[str]] = None) -> None:
     ap.add_argument("--reference", help="compare: папка с документацией техписа, если ее нет во входных данных")
     ap.add_argument("--timeout", type=int, default=1800, help="agent: секунд на одно задание")
     ap.add_argument("--task-id", action="append", help="facts: ID задачи, допускается несколько")
+    ap.add_argument("--legacy", action="store_true", help="run: прежний поток (facts + задания агента)")
     args = ap.parse_args(argv)
     t0 = time.time()
     try:
@@ -235,6 +253,10 @@ def main(argv: Optional[List[str]] = None) -> None:
     except DatasetError as e:
         print(f"ошибка: {e}", file=sys.stderr)
         raise SystemExit(2)
+    except LLM.LimitError as e:
+        print(f"ошибка: исчерпан лимит модели, прогон остановлен ({e}). Полученные ответы сохранены в agent/cache: "
+              f"повторный запуск в той же папке после сброса лимита их не повторит.", file=sys.stderr)
+        raise SystemExit(3)
     if args.command not in ("versions",):
         log(f"готово за {time.time() - t0:.1f} с: {ds.run_dir}")
 
