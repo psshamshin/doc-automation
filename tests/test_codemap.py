@@ -85,6 +85,7 @@ class CodeMapTest(unittest.TestCase):
         meta = {"repo": "x-root", "app": "apps/shop", "version": "1.0"}
         st = CM.write_map(self.cm, out1, "Shop", meta, None, set())
         self.assertTrue(all(s == "new" for s in st.values()))
+        self.assertEqual(set(CM.undescribed(out1)), set(self.cm["modules"]) | {"README.md"})
         for name in self.cm["modules"]:
             card = out1 / "modules" / f"{CM.slug(name)}.md"
             card.write_text(card.read_text().replace(CM.TODO, f"**Назначение:** {name}"))
@@ -95,6 +96,8 @@ class CodeMapTest(unittest.TestCase):
         self.assertEqual(st2["apps/shop/src/pages/info"], "changed")             # новый модуль сверяется заново
         nav = (out2 / "modules" / f"{CM.slug('apps/shop/src/widgets/navbar')}.md").read_text()
         self.assertIn(CM.CHANGED_NOTE, nav)
+        self.assertIn("apps/shop/src/widgets/navbar", CM.undescribed(out2))           # пометка не снята: не обновлено
+        self.assertNotIn("packages/pages/orders", CM.undescribed(out2))
         self.assertEqual(CM.read_desc(nav), "**Назначение:** apps/shop/src/widgets/navbar")
         self.assertIn("Обновить (изменились в релизе): 3", (out2 / "status.md").read_text())
         self.assertEqual(json.loads((out2 / "meta.json").read_text())["kinds"]["packages/pages/orders"], "feature")

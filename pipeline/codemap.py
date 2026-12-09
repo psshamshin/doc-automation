@@ -482,6 +482,24 @@ def write_map(cm: Dict[str, Any], out: Path, title: str, meta: Dict[str, Any], s
     return states
 
 
+def undescribed(out: Path) -> List[str]:
+    """Модули к разметке, у которых описание не написано или не обновлено после изменения."""
+    import json
+    meta = json.loads(read_text(out / "meta.json") or "{}")
+    left = []
+    for name, state in (meta.get("states") or {}).items():
+        if state == "kept":
+            continue
+        text = read_text(out / "modules" / f"{slug(name)}.md") or ""
+        raw = text.split(DESC_START, 1)[1].split(DESC_END, 1)[0].strip() if DESC_START in text and DESC_END in text else ""
+        if raw in ("", TODO) or CHANGED_NOTE in raw:
+            left.append(name)
+    readme = read_text(out / "README.md") or ""
+    if DESC_START in readme and readme.split(DESC_START, 1)[1].split(DESC_END, 1)[0].strip() in ("", TODO):
+        left.append("README.md")
+    return left
+
+
 def task_section(files: List[str], cm: Dict[str, Any]) -> List[str]:
     """Раздел досье задачи: модули затронутых файлов со ссылками на карточки."""
     fm = cm.get("file_module") or {}

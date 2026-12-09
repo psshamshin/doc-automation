@@ -289,10 +289,18 @@ def prepare(dataset: str, ws: Path, only: Optional[List[str]] = None, force: boo
             shutil.copy2(dm_meta, work / "doc-map.meta.json")
     (work / "review").mkdir(parents=True, exist_ok=True)
 
-    tools = ws / "tools"
+    install(ws, ds)
+    log(f"рабочая папка: {ws} (задач {len(tasks)}, отброшено правилами {len(skipped)})")
+    return ds
+
+
+def install(ws: Path, ds: Dataset) -> None:
+    """Пакет для скриптов, навыки, агенты и настройки доступа. При продолжении работы в папке обновляются из проекта."""
+    tools, claude = ws / "tools", ws / ".claude"
+    for d in (tools / "pipeline", tools / "knowledge", claude / "skills", claude / "agents"):
+        shutil.rmtree(d, ignore_errors=True)
     shutil.copytree(ROOT / "pipeline", tools / "pipeline", ignore=shutil.ignore_patterns("__pycache__"))
     shutil.copytree(ROOT / "knowledge", tools / "knowledge", ignore=shutil.ignore_patterns("repos"))
-    claude = ws / ".claude"
     for skill in sorted(SKILLS_DIR.iterdir()):
         if (skill / "SKILL.md").is_file():
             shutil.copytree(skill, claude / "skills" / skill.name, ignore=shutil.ignore_patterns("__pycache__", "agents"))
@@ -303,8 +311,6 @@ def prepare(dataset: str, ws: Path, only: Optional[List[str]] = None, force: boo
     guide = WORKSPACE_GUIDE.format(title=ds.profile["title"], release=ds.release)
     save_text(ws / "CLAUDE.md", guide)
     save_text(ws / "AGENTS.md", guide)
-    log(f"рабочая папка: {ws} (задач {len(tasks)}, отброшено правилами {len(skipped)})")
-    return ds
 
 
 # ---------------------------------------------------------------- этапы работы агента
@@ -314,6 +320,10 @@ HEADLESS = (" Работа идет без участия человека: во
 PROMPTS = {
     "map": "Выполни навык repo-map в этой рабочей папке: опиши все модули из списка «К разметке» в work/code-map/status.md "
            "и блок «Функции продукта» в work/code-map/README.md, затем запусти mapcheck.py code и исправь найденное.",
+    "map-continue": "Продолжи разметку кода навыком repo-map: осталось {n} модулей без описания (список: mapcheck.py code). "
+                    "Опиши их все и блок «Функции продукта»; помощников, если запускаешь, дождись до конца своей работы.",
+    "docs-continue": "Продолжи подготовку документации навыком release-docs с того места, где работа остановилась: "
+                     "сверь work/log.md со списком задач, доделай оставшиеся шаги и итоговый отчет work/report.md.",
     "map-fix": "Исправь разметку кода по замечаниям work/code-map/review-{n}.md (навык repo-map): исправь описания или "
                "ответь под замечанием «Не согласен: ...» с доказательством из кода. Затем mapcheck.py code.",
     "doc-map": "Выполни навык doc-map в этой рабочей папке: построй полную карту документации work/doc-map.md по всем "
@@ -410,7 +420,8 @@ class Runner:
         path = self.dir / f"{name}.jsonl"
         with open(path, "w", encoding="utf-8") as out, open(self.dir / f"{name}.err", "w", encoding="utf-8") as err:
             code = subprocess.run(cmd, cwd=self.ws, stdout=out, stderr=err, stdin=subprocess.DEVNULL,
-                                  env={**os.environ, "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"}).returncode
+                                  env={**os.environ, "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+                                       "CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS": "0"}).returncode   # ждать помощников
         rep = audit(self.ws, path)
         rep.update(exit_code=code, wall_seconds=round(time.time() - t0))
         self.state["sessions"][name] = {k: rep[k] for k in ("wall_seconds", "turns", "cost_usd", "input_tokens", "output_tokens",
@@ -447,6 +458,12 @@ class Runner:
         meta = load_json(meta_path)
         if any(s != "kept" for s in meta["states"].values()) or not meta.get("stored_version"):
             self.session("map", PROMPTS["map"])
+            for k in range(1, 4):                       # проверка начинается только с полной разметки
+                left = CM.undescribed(work / "code-map")
+                if not left:
+                    break
+                log(f"разметка кода: без описания {len(left)}")
+                self.session(f"map-continue-{k}", PROMPTS["map-continue"].format(n=len(left)))
             meta = load_json(meta_path)
             meta["verified"] = self.rounds("map")
             meta["rounds"] = self.state.get("rounds", {}).get("map", {})
@@ -457,6 +474,10 @@ class Runner:
             ok = self.rounds("doc-map")
             save_json(work / "doc-map.meta.json", {"verified": ok, "rounds": self.state.get("rounds", {}).get("doc-map", {})})
         self.session("docs", PROMPTS["docs"])
+        for k in range(1, 3):
+            if (work / "report.md").is_file():
+                break
+            self.session(f"docs-continue-{k}", PROMPTS["docs-continue"])
         self.rounds("docs")
 
     def totals(self) -> Dict[str, Any]:
@@ -508,7 +529,8 @@ def cmd_skill(dataset: Optional[str], args) -> None:
     ws = Path(args.out).expanduser().resolve()
     only = [x.strip() for x in (args.tasks or "").split(",") if x.strip()]
     if (ws / "work" / "tasks.md").is_file() and (ws / "tools" / "pipeline").is_dir() and not args.force:
-        log(f"рабочая папка уже подготовлена: {ws}")         # подготовить один раз, агента запускать отдельно
+        log(f"рабочая папка уже подготовлена, навыки и скрипты обновлены: {ws}")
+        install(ws, Dataset(str(ws / "sources"), out=str(ws)))
     else:
         prepare(dataset, ws, only, force=args.force)
     if args.prepare_only:

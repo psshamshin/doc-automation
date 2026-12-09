@@ -25,6 +25,9 @@ def code(ws, ds):
     meta = json.loads((root / "meta.json").read_text(encoding="utf-8"))
     code_root = ds.slot(P.SLOT_CODE_NEW)
     docs = ws / "result" / "MD_eng" / "docs"
+    import os
+    names = {f for _, dirs, files in os.walk(code_root) if not dirs.__setitem__(slice(None), [d for d in dirs if d != "node_modules"])
+             for f in files}
     problems, done = [], 0
     for name, state in meta["states"].items():
         card = root / "modules" / f"{CM.slug(name)}.md"
@@ -42,7 +45,7 @@ def code(ws, ds):
             problems.append(f"{name}: нет строки «Назначение»")
         for p in PATH_RE.findall(raw):
             ok = (code_root / p).exists() or (code_root / name / p).exists() or (docs / p).exists() \
-                or any(code_root.glob(f"{name}/**/{p.split('/')[-1]}"))
+                or ("/" not in p and p in names) or any(code_root.glob(f"{name}/**/{p.split('/')[-1]}"))
             if not ok:
                 problems.append(f"{name}: упомянут несуществующий файл `{p}`")
         done += 1
