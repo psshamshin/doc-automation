@@ -21,7 +21,7 @@ jobs:
           python-version-file: '.python-version'
 
       - name: Compile
-        run: python -m py_compile pipeline/*.py pipeline/agent/*.py tests/*.py
+        run: python -m py_compile pipeline/*.py skills/*/scripts/*.py scripts/*.py tests/*.py
 
       - name: Check JSON in knowledge
         run: |
@@ -32,15 +32,16 @@ jobs:
       - name: Unit tests
         run: python -m unittest discover -s tests
 
-      - name: Pipeline on demo data
+      - name: Workspace on demo data
         run: |
-          python -m pipeline collect tests/data/demo
-          python -m pipeline compare tests/data/demo
+          python -m pipeline skill tests/data/demo --out output/demo --prepare-only
+          python -m pipeline compare --out output/demo --reference tests/data/demo/docs-reference
 
       - uses: actions/upload-artifact@v7
         with:
-          name: demo-review
+          name: demo-workspace
           path: |
-            output/demo/review.md
-            output/demo/checks.md
+            output/demo/work/tasks.md
+            output/demo/work/release.md
+            output/demo/compare/compare.md
           if-no-files-found: error

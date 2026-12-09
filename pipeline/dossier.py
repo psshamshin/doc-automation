@@ -191,14 +191,6 @@ def term_pairs(new: Dict, ru_docs: str) -> Dict[str, List[str]]:
     low = ru_docs.casefold()
     return {en: sorted(rus, key=lambda r: (-low.count(r.casefold()), r))[:3] for en, rus in sorted(out.items())}
 
-
-def pairs_for(pairs: Dict[str, List[str]], text: str, limit: int = 40) -> List[Dict[str, Any]]:
-    hay = text.casefold()
-    hits = [en for en in pairs if len(en) > 2 and re.search(r"(?<!\w)" + re.escape(en.casefold()) + r"(?!\w)", hay)]
-    hits.sort(key=len, reverse=True)
-    return [{"en": en, "ru": pairs[en][0], **({"other_variants": pairs[en][1:]} if len(pairs[en]) > 1 else {})} for en in hits[:limit]]
-
-
 # ---------------------------------------------------------------- код
 
 COMMENT_RE = re.compile(r"^\s*(//|/\*|\*|#)\s*\S+(\s+\S+){2,}")
@@ -419,12 +411,3 @@ def build(ds, units: List[Dict[str, Any]]) -> Dict[str, Any]:
         if ds.has(P.SLOT_CODE_OLD) and ds.has(P.SLOT_CODE_NEW) else []
     return {"tasks": tasks, "skipped": skipped, "library": lib, "terms": term_pairs(new, ru_docs), "deploy_config": config}
 
-
-def page_payload(lib: Library, refs: Dict[str, set], focus: Dict[str, set]) -> Dict[str, Any]:
-    """Английские разделы страниц для пакета задач: каждая страница один раз, с оглавлением."""
-    out = {}
-    for path, secs in sorted(refs.items()):
-        pg = lib.pages[path]["eng"]
-        out[path] = {"title": pg.title, "outline": pg.outline(),
-                     "excerpts": [pg.excerpt(n, focus.get(path)) for n in sorted(secs) if n < len(pg.sections)]}
-    return out

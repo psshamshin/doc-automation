@@ -18,13 +18,6 @@ SLOTS = {
     SLOT_DOCS_REFERENCE: "документация нового релиза от техписа, только для сравнения (необязательно)",
     SLOT_JIRA: "выгрузка задач Jira (необязательно)",
 }
-REQUIRED_SLOTS = [SLOT_CODE_OLD, SLOT_CODE_NEW, SLOT_DOCS_OLD]
-
-# признак, по которому узнается корень папки (архив может распаковаться с лишним уровнем)
-SLOT_MARKERS = {
-    SLOT_CODE_OLD: "apps", SLOT_CODE_NEW: "apps",
-    SLOT_DOCS_OLD: "docs/src", SLOT_DOCS_REFERENCE: "docs/src",
-}
 
 DOCS_MARKER = "docs/src"                    # признак папки с документацией
 UNPACKED_DIR = "_unpacked"                  # сюда распаковываются архивы из набора данных
@@ -54,18 +47,14 @@ KNOWLEDGE_DIR = "knowledge"
 RULES_FILE = "knowledge/rules.json"
 DOC_MAP_FILE = "knowledge/doc_map.json"
 RELEASES_FILE = "knowledge/releases.json"
-LINKS_FILE = "knowledge/links.json"          # адреса внешних систем
 
 # ---- папки проекта
 INPUT_DIR = "input"
 REFERENCE_DIR = "reference"   # документация техписа для сравнения, отдельно от входных данных агента
 OUTPUT_DIR = "output"
-RULES_DOC = "docs/RULES.md"
 
 # ---- файлы результата внутри output/<набор>/
 OUT_DATA = "data"            # промежуточные данные шага сбора
 OUT_RESULT = "result"        # рабочая копия документации: сюда идут правки
-OUT_AGENT = "agent"          # журнал работы агента, отклоненные правки
-OUT_WORKSPACE = "agent_workspace"   # отдельная папка, в которой работает агент
 OUT_REFERENCE = "reference"  # что изменил техпис (для сравнения)
 OUT_COMPARE = "compare"

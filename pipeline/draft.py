@@ -32,12 +32,6 @@ def page_titles(index: Dict[str, Any], lang: str) -> Dict[str, str]:
             out[f["path"]] = re.sub(r"\s*\{[^}]*\}\s*$", "", h1).strip()
     return out
 
-
-def jira_title(unit: Dict[str, Any]) -> str:
-    """Название задачи в Jira без меток продукта. Оно внутреннее и для пользователя не годится: только подсказка."""
-    return re.sub(r"^\s*(\[[^\]]+\]\s*)+", "", (unit.get("jira") or {}).get("summary") or "").strip()
-
-
 def significant_texts(unit: Dict[str, Any]) -> List[str]:
     return [e["text"].strip() for e in unit["entries"] if e["_flags"].get("significant")]
 
@@ -48,14 +42,6 @@ def section_label(unit: Dict[str, Any], titles: Dict[str, str], lang: str) -> st
     if len(cands) == 1 and cands[0] in titles:
         return titles[cands[0]]
     return P.RN_TITLES[lang]["general"]
-
-
-def section_choices(index: Dict[str, Any], guide_dirs: Optional[List[str]] = None) -> List[str]:
-    """Разделы, из которых агент выбирает метку строки: «Общее» и названия страниц руководства."""
-    titles = page_titles(index, "rus")
-    # метка - раздел интерфейса («Раздел "Поиск"»); страницы вроде «Разделы Сервиса» или «Работа с Сервисом» - не разделы
-    return [P.RN_TITLES["rus"]["general"]] + sorted({t for p, t in titles.items() if p.split("/")[0] in (guide_dirs or ["user-manual"]) and t.startswith("Раздел ")})
-
 
 def agent_label(section: Optional[str], index: Dict[str, Any], lang: str, current: Optional[Dict[str, Any]] = None) -> Optional[str]:
     """Метка раздела на нужном языке по русскому названию, которое выбрал агент.
@@ -90,20 +76,6 @@ def is_fix_unit(unit: Dict[str, Any], decisions: Dict[str, str]) -> bool:
     sig = [e for e in unit["entries"] if e["_flags"].get("significant")]
     return bool(sig) and all(e["type"] == "fix" for e in sig)
 
-
-def rn_preview(units: List[Dict[str, Any]], decisions: Dict[str, str], index: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """Что войдет в release notes: по задаче - запись разработчиков и раздел. Для файла проверки."""
-    titles = page_titles(index, "rus")
-    out = []
-    for u in units:
-        if decisions.get(u["id"]) not in ("doc", "rn", "langs"):
-            continue
-        texts = significant_texts(u) or [e["text"].strip() for e in u["entries"]]
-        out.append({"unit": u["id"], "section": "fixes" if is_fix_unit(u, decisions) else "changes",
-                    "label": section_label(u, titles, "rus"), "text": texts[0], "more": len(texts) - 1})
-    return out
-
-
 # ---------------------------------------------------------------- версия интерфейса
 
 def bump_versions(ds, component_versions: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -124,13 +96,6 @@ def bump_versions(ds, component_versions: List[Dict[str, Any]]) -> List[Dict[str
                 done.append({"lang": lang, "file": h["file"], "line": h["line"], "variable": cv["variable"],
                              "old": h["current"], "new": cv["new"], "expected_old": cv["old"],
                              "mismatch": h["current"] != cv["old"]})
-    trace = ds.result_dir / "trace.md"
-    text = read_text(trace) or ""
-    for d in done:
-        row = f"| (код) | {d['lang']} | {d['file']} | {d['variable']}: {d['old']} -> {d['new']} | Д10 |"
-        if row not in text:
-            text += row + "\n"
-    save_text(trace, text)
     return done
 
 
@@ -283,6 +248,7 @@ def jira_query_file(q: Dict[str, str], changelog: Dict[str, Any]) -> str:
               "изменений. Выгрузить так же: пайплайн покажет их отдельным списком.", "", q["control"], "",
               "Если результатов слишком много, добавьте в конец: AND summary ~ \"point\"", ""]
     return "\n".join(L)
+
 
 
 def jira_extra(jira: Dict[str, Dict[str, Any]], units: List[Dict[str, Any]]) -> List[Dict[str, Any]]:

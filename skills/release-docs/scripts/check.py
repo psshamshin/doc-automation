@@ -6,6 +6,7 @@
 - какие страницы изменены относительно прошлого релиза и есть ли та же правка во втором языке;
 - ссылки, якоря, картинки, структура таблиц и разделов RU и EN (только новые проблемы, старые не в счет);
 - буква «ё» в добавленных русских строках;
+- названия интерфейса на измененных страницах: переименованные в релизе, которых нет в новой версии, неиспользуемые;
 - скриншоты в измененных разделах, которые нужно проверить.
 """
 
@@ -63,6 +64,12 @@ def main():
             if it.get("new"):
                 issues.append(f"{title}: " + ", ".join(f"{k}: {v}" for k, v in it.items() if k != "new"))
     L += ["## Замечания", ""] + ([f"- {x}" for x in issues] or ["Нет."]) + [""]
+    pages = set().union(*[set(x) for x in ch.values()]) - {p for p in set().union(*[set(x) for x in ch.values()]) if "release-notes" in p}
+    names = CHK.name_findings(ds, pages)
+    L += ["## Названия интерфейса на измененных страницах", "",
+          "Проверь каждое: название могло смениться в релизе или устареть раньше. Исправь по подписям новой версии.", ""]
+    L += [f"- [{x['lang']}] `{x['file']}`:{x['line']}: «{x['target']}»: {x['why']}" for x in names] or ["Нет."]
+    L.append("")
     shots = CHK.screenshots_to_review(ds, None)
     save_text(ds.result_dir / "screenshots.md", CHK.render_screenshots(ds, shots))
     shutil.copy2(ds.result_dir / "screenshots.md", ws / "work" / "screenshots.md")

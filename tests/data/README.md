@@ -9,4 +9,4 @@
 - `jira-tasks` - пусто;
 - `dataset.json`, `doc_map.json` - своя карта "код -> страница документации".
 
-Запуск: `python3 -m pipeline collect tests/data/demo`. Результаты пишутся в `output/demo/` (в git не попадают).
+Запуск: `python3 -m pipeline skill tests/data/demo --out output/demo --prepare-only`. Результаты пишутся в `output/demo/` (в git не попадают).

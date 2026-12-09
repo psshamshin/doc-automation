@@ -18,11 +18,6 @@ from typing import Any, Dict, List, Optional, Set
 
 # ---------------------------------------------------------------- привязка файлов к записям
 
-
-def _segments(path: str) -> List[str]:
-    return path.split("/")
-
-
 def files_for_entry(entry: Dict[str, Any], changed: List[Dict[str, Any]], rules: Dict[str, Any]) -> Dict[str, List[str]]:
     """Файлы из диффа, на которые указывает запись ченджлога. Возвращает {path: [почему]}."""
     pkg_dirs = set(rules["attribution"]["package_dirs"])

@@ -109,11 +109,6 @@ def _from_text(path: Path) -> List[Dict[str, Any]]:
         c["description"] = c["description"].strip()
     return out
 
-
-def load_dir(d: Path) -> Dict[str, Dict[str, Any]]:
-    return load_files(sorted(d.iterdir()) if d.is_dir() else [])
-
-
 def load_files(paths: List[Path]) -> Dict[str, Dict[str, Any]]:
     issues: Dict[str, Dict[str, Any]] = {}
     for p in paths:

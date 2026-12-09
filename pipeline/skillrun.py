@@ -14,7 +14,6 @@ import shutil
 import subprocess
 import sys
 import time
-from argparse import Namespace
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -159,7 +158,7 @@ def task_md(unit: Dict[str, Any], d: Optional[Dict[str, Any]], skipped: Optional
 
 
 def release_md(ds: Dataset, units: List[Dict[str, Any]], tasks: List[str], skipped: Dict[str, str], D: Dict[str, Any],
-               review: Dict[str, Any], only: List[str]) -> str:
+               edits: List[Dict[str, Any]], stale: List[Dict[str, Any]], only: List[str]) -> str:
     v = ds.versions
     L = [f"# Релиз {ds.profile['title']} {v['release']}", ""]
     L += _table([["Продукт", ds.profile["title"]], ["Новый релиз", v["release"]], ["Дата", v.get("release_date") or "неизвестна"],
@@ -168,7 +167,6 @@ def release_md(ds: Dataset, units: List[Dict[str, Any]], tasks: List[str], skipp
                  ["Задач в работе", str(len(tasks))], ["Отброшено правилами", str(len(skipped))]], ["Что", "Значение"])
     if only:
         L += [f"Тестовый прогон: в работе только задачи {', '.join(only)}. Остальные задачи релиза не разбираются.", ""]
-    edits = review.get("code_edits") or []
     if edits:
         L += ["## Что уже сделал код", ""]
         L += [f"- [{e['lang']}] `{e['file']}`: {e['variable']} {e['old']} -> {e['new']}" for e in edits] + [""]
@@ -176,6 +174,17 @@ def release_md(ds: Dataset, units: List[Dict[str, Any]], tasks: List[str], skipp
         L += ["## Изменения параметров сборки приложения", "",
               "Заказчик получает готовую сборку: параметры описываются через результат для пользователя, а не как параметры.", ""]
         L += [f"- {x}" for x in D["deploy_config"]] + [""]
+    from . import draft as DRAFT
+    jira_path = ds.data_dir / "04_jira.json"
+    extra = DRAFT.jira_extra(load_json(jira_path), load_json(ds.data_dir / "05_units.json")["units"]) if jira_path.is_file() else []
+    if extra:
+        L += ["## Задачи Jira, которых нет в чейнджлоге", "",
+              "Изменения этих задач могли попасть в код без записи в чейнджлоге: проверь по коду, видны ли они пользователю.", ""]
+        L += [f"- {x['key']}: {x['summary']}" for x in extra[:60]] + [""]
+    if stale:
+        L += ["## Тексты интерфейса, которые есть в документации, но исчезли из новой версии", "",
+              "Проверь эти места: название могло смениться или элемент удален.", ""]
+        L += [f"- {json.dumps(x, ensure_ascii=False)[:300]}" for x in stale[:40]] + [""]
     return "\n".join(L).rstrip() + "\n"
 
 
@@ -250,19 +259,14 @@ def prepare(dataset: str, ws: Path, only: Optional[List[str]] = None, force: boo
     for slot in (P.SLOT_CODE_OLD, P.SLOT_CODE_NEW, P.SLOT_DOCS_OLD):
         p = src.slot(slot).resolve()
         clone(p, sources / p.relative_to(src_root))
-    for f in src.jira_files() + [src.dir / P.DATASET_FILE]:
-        if f.is_file():
+    for f in src.jira_files() + [x for x in sorted(src.dir.iterdir()) if x.is_file()]:   # файлы набора: Jira, dataset.json и
+        if f.is_file() and f.suffix.lower() not in (".zip", ".gz", ".tgz", ".tar"):  # то, на что он ссылается; не архивы
             clone(f, sources / f.resolve().relative_to(src_root))
     shutil.rmtree(ws / "_probe", ignore_errors=True)
 
     ds = Dataset(str(sources), out=str(ws))
-    from . import cli
-    cli.cmd_collect(ds, Namespace(release=None, force=True))
-    for name in ("review.md", "checks.md", "jira_query.txt"):           # файлы прежнего потока: в данные сбора
-        if (ws / name).is_file():
-            shutil.move(str(ws / name), str(ds.data_dir / ("before-" + name if name == "checks.md" else name)))
-    (ds.result_dir / "trace.md").unlink(missing_ok=True)
-    shutil.rmtree(ws / P.OUT_WORKSPACE, ignore_errors=True)
+    from . import run as RUN
+    RUN.collect(ds)
 
     all_units = load_json(ds.data_dir / "05_units.json")["units"]
     cm = build_code_map(ds, ws, all_units)
@@ -279,8 +283,8 @@ def prepare(dataset: str, ws: Path, only: Optional[List[str]] = None, force: boo
         save_text(work / "tasks" / f"{u['id'].replace(':', '_').replace('#', '_')}.md",
                   task_md(u, tasks.get(u["id"]), skipped.get(u["id"]), titles, cm))
     save_text(work / "tasks.md", tasks_md(units, tasks, skipped, titles))
-    review = load_json(ds.data_dir / "07_review.json")
-    save_text(work / "release.md", release_md(ds, units, list(tasks), skipped, D, review, only or []))
+    save_text(work / "release.md", release_md(ds, units, list(tasks), skipped, D, load_json(ds.data_dir / "07_code_edits.json"),
+                                              load_json(ds.data_dir / "05_stale_texts.json"), only or []))
     save_json(ds.data_dir / "skill_tasks.json", {"tasks": [u["id"] for u in units]})
     dm, dm_meta = stored_doc_map(ds.profile["name"])
     if dm.is_file():
@@ -516,9 +520,9 @@ def save_maps(ws: Path, ds: Dataset) -> List[str]:
 
 def finish(ws: Path) -> None:
     """После агента: проверки документации, список скриншотов, сохранение проверенной разметки."""
+    from . import checks as CHK
     ds = Dataset(str(ws / "sources"), out=str(ws))
-    from . import cli
-    cli.run_doc_checks(ds)
+    CHK.write_all(ds)
     for s in save_maps(ws, ds):
         log(f"разметка сохранена: {s}")
 

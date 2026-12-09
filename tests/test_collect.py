@@ -1,38 +1,33 @@
-"""Сбор: структура результатов, повторяемость, сравнение с эталоном, защита эталона от агента."""
+"""Сбор и рабочая папка навыка на придуманных данных: структура, повторяемость, сравнение с эталоном."""
 
 import hashlib
 import json
-import re
 import shutil
 import unittest
 from pathlib import Path
 
 from pipeline import compare_view as CV
 from pipeline import product as P
-from pipeline import validation as V
-from tests.helpers import DEMO, ROOT, STUB, Workdir, mark_review
+from pipeline import skillrun as SR
+from tests.helpers import DEMO, ROOT, Workdir
 
 DATA_FILES = ["01_changelog.json", "02_code_diff.json", "02_reachability.json", "03_i18n_diff.json", "03_i18n_rows.json",
-              "03_i18n_usage.json", "04_jira.json", "05_units.json", "05_stale_texts.json", "05_doc_checks.json",
-              "06_docs_index.json", "07_review.json"]
+              "03_i18n_usage.json", "04_jira.json", "05_units.json", "05_stale_texts.json", "06_docs_index.json",
+              "07_code_edits.json"]
 
 
 def digests(out: Path):
-    files = [out / P.OUT_DATA / n for n in DATA_FILES] + [out / V.FILE_NAME]
-    return {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in files}
+    return {n: hashlib.sha256((out / P.OUT_DATA / n).read_bytes()).hexdigest() for n in DATA_FILES}
 
 
 class CollectTest(Workdir):
     def setUp(self):
         super().setUp()
-        self.cli("collect")
+        self.collect()
 
     def test_outputs(self):
-        for name in (V.FILE_NAME, "checks.md", "jira_query.txt"):
-            self.assertTrue((self.out / name).is_file(), name)
-        for n in DATA_FILES:
+        for n in DATA_FILES + ["jira_query.txt"]:
             self.assertTrue((self.out / P.OUT_DATA / n).is_file(), n)
-        self.assertFalse((self.out / "report.md").exists())
 
     def test_rule_decisions(self):
         units = json.loads((self.out / P.OUT_DATA / "05_units.json").read_text(encoding="utf-8"))["units"]
@@ -40,75 +35,70 @@ class CollectTest(Workdir):
                          {"GUI-101": "skip", "GUI-102": "skip", "GUI-103": "rn_and_check_doc", "GUI-104": "rn_and_check_langs",
                           "GUI-105": "doc_and_rn", "GUI-106": "doc_and_rn", "NOTASK:0.10.0#7": "review"})
 
-    def test_review_file(self):
-        review = (self.out / V.FILE_NAME).read_text(encoding="utf-8")
-        for text in ("Проверено: [ ]", "| Новый релиз | 0.2.0 |", "версия интерфейса `SECURE_CLIENT_VER` 0.8.0 -> 0.10.0",
-                     "| GUI-105 | Добавлен фильтр заказов по дате | в доку + RN (В5, Г1, Д2) | - | [x] | [ ] | [ ] |",
-                     "| И1: продукт не определен | [ ] | [ ] | [x] |", "[docs/RULES.md](", "## Release notes",
-                     "## Сквозные проверки документации", "## Названия, которых больше нет в интерфейсе"):
-            self.assertIn(text, review)
-
     def test_code_bumps_the_ui_version_in_both_languages(self):
         for lang in ("rus", "eng"):
             page = self.out / P.OUT_RESULT / f"MD_{lang}/docs/administrator-manual/055_Deploying.md"
             self.assertIn("SECURE_CLIENT_VER = 0.10.0", page.read_text(encoding="utf-8"))
+        edits = json.loads((self.out / P.OUT_DATA / "07_code_edits.json").read_text(encoding="utf-8"))
+        self.assertEqual({(e["lang"], e["new"]) for e in edits}, {("rus", "0.10.0"), ("eng", "0.10.0")})
 
     def test_no_release_notes_file_before_the_agent(self):
         self.assertFalse((self.out / P.OUT_RESULT / "MD_rus/docs/release-notes/020.md").exists())
 
     def test_results_are_the_same_on_rerun_and_do_not_hold_absolute_paths(self):
         first = digests(self.out)
-        self.cli("collect")
+        self.collect()
         self.assertEqual(digests(self.out), first)
         for n in DATA_FILES:
             self.assertNotIn(str(ROOT), (self.out / P.OUT_DATA / n).read_text(encoding="utf-8"), n)
 
-    def test_human_marks_survive_rerun(self):
-        mark_review(self.out, **{"GUI-103": 2})
-        self.cli("collect")
-        self.assertIn("Проверено: [x]", (self.out / V.FILE_NAME).read_text(encoding="utf-8"))
-        self.assertTrue(V.parse((self.out / V.FILE_NAME).read_text(encoding="utf-8"))["marks"]["GUI-103"] == "agent")
 
-    def test_force_removes_earlier_agent_work(self):
-        mark_review(self.out)
-        self.cli("agent")
-        self.assertTrue((self.out / P.OUT_WORKSPACE).exists())
-        self.cli("collect", "--force")
-        self.assertFalse((self.out / P.OUT_WORKSPACE).exists())
+class SkillWorkspaceTest(Workdir):
+    """Рабочая папка: только разрешенные источники, досье задач, разметка кода, навыки и песочница."""
 
-    def test_compare_page(self):
-        self.cli("compare")
-        cmp_ = json.loads((self.out / P.OUT_COMPARE / "compare.json").read_text(encoding="utf-8"))
+    def setUp(self):
+        super().setUp()
+        self.ws = self.tmp / "ws"
+        SR.prepare(str(self.data), self.ws)
+
+    def test_sources_without_reference(self):
+        names = sorted(p.name for p in (self.ws / "sources").iterdir())
+        self.assertIn(P.SLOT_CODE_NEW, names)
+        self.assertIn("dataset.json", names)
+        self.assertIn("doc_map.json", names)                          # файл, на который ссылается dataset.json
+        self.assertNotIn(P.SLOT_DOCS_REFERENCE, names)
+
+    def test_tasks_release_and_code_map(self):
+        work = self.ws / "work"
+        self.assertIn("GUI-105", (work / "tasks.md").read_text(encoding="utf-8"))
+        self.assertIn("## Чейнджлог", (work / "tasks" / "GUI-105.md").read_text(encoding="utf-8"))
+        self.assertIn("SECURE_CLIENT_VER 0.8.0 -> 0.10.0", (work / "release.md").read_text(encoding="utf-8"))
+        meta = json.loads((work / "code-map" / "meta.json").read_text(encoding="utf-8"))
+        self.assertTrue(meta["states"])
+        self.assertTrue(all(s == "new" for s in meta["states"].values()))
+        self.assertTrue((work / "code-map" / "status.md").is_file())
+
+    def test_skills_agents_and_sandbox(self):
+        claude = self.ws / ".claude"
+        for skill in ("release-docs", "repo-map", "doc-map"):
+            self.assertTrue((claude / "skills" / skill / "SKILL.md").is_file(), skill)
+        self.assertTrue((claude / "agents" / "doc-reviewer.md").is_file())
+        self.assertTrue((claude / "agents" / "map-reviewer.md").is_file())
+        settings = json.loads((claude / "settings.json").read_text(encoding="utf-8"))
+        self.assertTrue(settings["sandbox"]["enabled"])
+        self.assertTrue((self.ws / "tools" / "pipeline" / "codemap.py").is_file())
+
+    def test_compare_page_from_workspace(self):
+        from pipeline import cli as CLI
+        CLI.main(["compare", "--out", str(self.ws), "--reference", str(self.data / P.SLOT_DOCS_REFERENCE)])
+        cmp_ = json.loads((self.ws / P.OUT_COMPARE / "compare.json").read_text(encoding="utf-8"))
         self.assertIn("user-manual/100_Orders.md", cmp_["rus"]["only_reference"])
-        page = (self.out / P.OUT_COMPARE / "compare.html").read_text(encoding="utf-8")
-        self.assertIn("user-manual/100_Orders.md", page)
+        page = (self.ws / P.OUT_COMPARE / "compare.html").read_text(encoding="utf-8")
         self.assertIn("class=\"ph\">Стало", page)
+        self.assertNotIn("sources.html", page)
 
 
-class ReferenceGuardTest(Workdir):
-    """Агент не запускается, пока документация техписа лежит там, где он может ее прочитать."""
-
-    def test_agent_command_is_refused_while_reference_is_in_the_project(self):
-        self.cli("collect")
-        mark_review(self.out)
-        with self.assertRaises(SystemExit) as cm:
-            self.cli("agent", "--cmd", STUB)
-        self.assertEqual(cm.exception.code, 2)
-        self.cli("agent")                                          # подготовка заданий разрешена всегда
-        self.assertTrue((self.out / P.OUT_WORKSPACE / "tasks").is_dir())
-
-    def test_reference_kept_outside_can_be_given_to_compare(self):
-        ref = self.tmp / "elsewhere"
-        shutil.move(str(self.data / P.SLOT_DOCS_REFERENCE), str(ref))
-        self.cli("collect")
-        mark_review(self.out)
-        self.cli("agent", "--cmd", STUB)
-        self.cli("compare", "--reference", str(ref))
-        self.assertTrue((self.out / P.OUT_COMPARE / "compare.html").is_file())
-        with self.assertRaises(SystemExit):                        # результаты сравнения лежат в output: агент снова не запускается
-            self.cli("agent", "--cmd", STUB, "--redo")
-
-
+class ReferenceLookupTest(Workdir):
     def test_reference_is_also_looked_for_next_to_the_project(self):
         from pipeline.layout import Dataset
         ds = Dataset(str(self.data), out=str(self.out))
@@ -145,16 +135,9 @@ class ProjectFilesTest(unittest.TestCase):
         for p in sorted((ROOT / P.KNOWLEDGE_DIR).glob("*.json")):
             json.loads(p.read_text(encoding="utf-8"))
 
-    def test_agent_prompts_cover_every_task_kind(self):
-        from pipeline.agent import tasks
-        rules = (ROOT / "agent" / "prompts" / "workspace_agents.md").read_text(encoding="utf-8")
-        for kind in tasks.KIND_ORDER:
-            self.assertIn(f"## {kind}", rules)
-        self.assertTrue((ROOT / "agent" / "prompts" / "task.md").is_file())
-
     def test_every_rule_group_is_documented(self):
         doc = (ROOT / "docs" / "RULES.md").read_text(encoding="utf-8")
-        for rid in ("А1", "Б1", "В1", "Г1", "Д2", "Е1", "И1", "К1", "Ж1", "З1"):
+        for rid in ("П1", "А1", "Б1", "В1", "Г1", "Д2", "Е1", "К1", "К6", "З1"):
             self.assertIn(f"| {rid} |", doc)
 
 

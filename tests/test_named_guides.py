@@ -21,19 +21,3 @@ class NamedGuideTest(unittest.TestCase):
             add_named_guides(ds, base, [unit])
             self.assertEqual({p["doc"] for p in unit["doc_candidates"]},
                              {"guide/original.md", "guide/Архив событий.md", "guide/Поиск.md"})
-
-
-class ComponentEvidenceTest(unittest.TestCase):
-    def test_only_added_calls_in_reachable_source_enter_index(self):
-        import json
-        from pipeline.agent.tasks import changed_component_uses
-        with tempfile.TemporaryDirectory() as tmp:
-            base = Path(tmp)
-            (base / "code").mkdir()
-            (base / "code/example.patch").write_text("-<OldInput />\n+  <RangeInput />\n")
-            paths = ["src/Filter.tsx", "src/Other.tsx"]
-            files = [{"path": path, "category": "source", "patch": "example.patch"} for path in paths]
-            (base / "02_code_diff.json").write_text(json.dumps({"files": files}))
-            (base / "02_reachability.json").write_text(json.dumps({"files": paths[:1]}))
-            index = changed_component_uses(SimpleNamespace(data_dir=base))
-            self.assertEqual(index, {"RangeInput": [(paths[0], "+  <RangeInput />")]})

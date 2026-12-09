@@ -6,14 +6,13 @@
 изменение техписа на странице и доля его новых слов в тексте, добавленном прогоном (покрыт от 0.3). Близость текста:
 доля слов, добавленных техписом на странице, которые есть и в добавленном пайплайном тексте. Release notes: с --judge
 модель-судья (DOC_JUDGE_MODEL, по умолчанию sonnet) отмечает, какие пункты техписа раскрыты в release notes прогона
-(да, частично, нет). Затраты берутся из журналов прогона: нового потока (agent/runtime.json) или прежнего.
+(да, частично, нет). Затраты берутся из agent/runtime.json рабочей папки.
 """
 
 from __future__ import annotations
 
 import argparse
 import difflib
-import glob
 import json
 import os
 import posixpath
@@ -152,21 +151,11 @@ def judge(ref_items, our_items, work: Path):
 
 def costs(run: Path):
     rt = run / "agent" / "runtime.json"
-    if rt.is_file():
-        d = json.loads(rt.read_text())
-        return {"flow": "run", "minutes": round(d["seconds"] / 60, 1), "calls": d["llm"]["calls"], "input_tokens": d["llm"]["input"],
-                "output_tokens": d["llm"]["output"], "cost_usd": d["llm"]["cost_usd"], "model": f"{d['backend']} {d['model']}"}
-    out = {"flow": "legacy"}
-    if (run / "runtime.json").is_file():
-        d = json.loads((run / "runtime.json").read_text())
-        out.update(minutes=round(d["seconds"] / 60, 1), model=d.get("model", ""))
-    calls = 0
-    for m in glob.glob(str(run / "facts/runs/*/measurement.json")):
-        calls += json.loads(Path(m).read_text()).get("calls", 1)
-    for f in glob.glob(str(run / "**/model_calls.jsonl"), recursive=True):
-        calls += sum(1 for l in Path(f).read_text().splitlines() if l.strip())
-    out.update(calls=calls, input_tokens=None, output_tokens=None, cost_usd=None)
-    return out
+    if not rt.is_file():
+        return {}
+    d = json.loads(rt.read_text())
+    return {"minutes": round(d["seconds"] / 60, 1), "turns": d["llm"]["calls"], "input_tokens": d["llm"]["input"],
+            "output_tokens": d["llm"]["output"], "cost_usd": d["llm"]["cost_usd"], "model": f"{d['backend']} {d['model']}"}
 
 
 def main():
@@ -191,7 +180,7 @@ def main():
     (run / "eval").mkdir(exist_ok=True)
     (run / "eval" / "evaluation.json").write_text(json.dumps(rep, ensure_ascii=False, indent=1), encoding="utf-8")
     c, pr = rep["costs"], rep["pages"]
-    print(f"{run.name}: {c.get('minutes')} мин, вызовов {c.get('calls')}, токены {c.get('input_tokens')}+{c.get('output_tokens')}, ${c.get('cost_usd')}")
+    print(f"{run.name}: {c.get('minutes')} мин, ходов {c.get('turns')}, токены {c.get('input_tokens')}+{c.get('output_tokens')}, ${c.get('cost_usd')}")
     for lang in ("rus", "eng"):
         x = pr[lang]
         print(f"  {lang}: страниц техписа {x['ref_pages']}, задето {x['both']} (recall {x['recall']}), наших {x['our_pages']} "

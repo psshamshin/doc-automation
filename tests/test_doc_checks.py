@@ -6,9 +6,7 @@ import unittest
 from pathlib import Path
 
 from pipeline import checks as CHK
-from pipeline import cli as CLI
 from pipeline import product as P
-from pipeline import validation as V
 
 
 def tree(root: Path, files: dict) -> Path:
@@ -145,23 +143,24 @@ class EndToEndTest(unittest.TestCase):
         dep = docs / "MD_eng/docs/administrator-manual/055_Deploying.md"
         dep.write_text(dep.read_text(encoding="utf-8").replace("0.8.0", "0.7.0"), encoding="utf-8")
         self.out = self.tmp / "out"
-        CLI.main(["collect", str(self.data), "--out", str(self.out)])
+        from pipeline import run as RUN
+        from pipeline.layout import Dataset
+        self.ds = Dataset(str(self.data), out=str(self.out))
+        RUN.collect(self.ds)
+        CHK.write_all(self.ds)
 
-    def test_report_and_review(self):
+    def test_report(self):
         checks = (self.out / "checks.md").read_text(encoding="utf-8")
         self.assertIn("| rus | `index.md`:5 | `./user-manual/999_None.md` | страницы нет |  |", checks)
         # в прошлом релизе версии в языках расходились; код выставил одну версию в обоих: расхождение исправлено
         self.assertIn("| Расхождения языков | 0 | 0 | 1 |", checks)
-        review = (self.out / V.FILE_NAME).read_text(encoding="utf-8")
-        self.assertIn("## Сквозные проверки документации", review)
-        self.assertIn("| Битые ссылки | 1 | 0 |", review)
-        self.assertIn("Скриншотов к проверке сейчас: 0.", review)
+        self.assertIn("| Битые ссылки | 1 | 0 | 0 |", checks)
         self.assertIn("# Скриншоты к проверке", (self.out / P.OUT_RESULT / "screenshots.md").read_text(encoding="utf-8"))
 
     def test_problem_introduced_in_this_release_is_marked_new(self):
         page = self.out / P.OUT_RESULT / "MD_rus/docs/user-manual/100_Orders.md"
         page.write_text(page.read_text(encoding="utf-8") + "\n[Новая ссылка](./000_None.md)\nВ LUNA добавлен фильтр.\n", encoding="utf-8")
-        CLI.main(["check", str(self.data), "--out", str(self.out)])
+        CHK.write_all(self.ds)
         checks = (self.out / "checks.md").read_text(encoding="utf-8")
         self.assertIn("| Битые ссылки | 2 | 1 | 0 |", checks)
         self.assertIn("| rus | `user-manual/100_Orders.md`:9 | `./000_None.md` | страницы нет | да |", checks)
@@ -178,7 +177,7 @@ class RenameFindingsTest(unittest.TestCase):
             "user-manual/050_Work.md": "| Роль | Картотека  | - просмотр |\n| Роль | Картотека лиц | - другое |\n",
             "user-manual/110_Card.md": "Откройте раздел «Картотека».\nКартотека без кавычек.\n",
         })
-        found = CHK.rename_findings(SimpleNamespace(result_dir=root), [{"unit": "GUI-1", "lang": "rus", "old": "Картотека", "new": "Картотека и списки"}])
+        found = CHK.rename_findings(SimpleNamespace(result_dir=root), [{"lang": "rus", "old": "Картотека", "new": "Картотека и списки"}])
         self.assertEqual(sorted((x["file"], x["line"]) for x in found), [("user-manual/050_Work.md", 1), ("user-manual/110_Card.md", 1)])
 
 
@@ -240,21 +239,6 @@ class IncludeLinksTest(unittest.TestCase):
         res = CHK.check_tree(root, root, "eng")
         self.assertEqual(sorted((x["target"], x["why"]) for x in res["links"]),
                          [("../120_Tasks#no-such", "раздела с таким якорем нет"), ("../120_Tasksd#x", "страницы нет")])
-
-
-class AutoNamesTest(unittest.TestCase):
-    def test_same_words_in_other_order_are_replaced_by_code(self):
-        class FakeDocs:
-            def __init__(self): self.t = {"docs/MD_eng/docs/user-manual/110_Card.md": '# "Index card and lists" section\n\nThe “Index card and lists” page.\n'}
-            def text(self, f): return self.t.get(f)
-            def put(self, f, x): self.t[f] = x
-            def save(self): pass
-        d = FakeDocs()
-        self.assertEqual(CHK._same_words("Index card and lists", ["Card index and lists", "Cards and lists"]), ["Card index and lists"])
-        done = CHK.apply_auto_names(None, d, [{"lang": "eng", "file": "user-manual/110_Card.md", "line": 1,
-                                               "target": "Index card and lists", "auto": "Card index and lists"}])
-        self.assertEqual(len(done), 1)
-        self.assertEqual(d.t["docs/MD_eng/docs/user-manual/110_Card.md"], '# "Card index and lists" section\n\nThe “Card index and lists” page.\n')
 
 
 if __name__ == "__main__":

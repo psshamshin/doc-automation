@@ -22,7 +22,7 @@ from typing import Any, Dict, List, Optional, Set
 
 from . import docs as DOCS
 from . import product as P
-from .common import load_json, read_text
+from .common import load_json, read_text, save_json, save_text
 
 LINK_RE = re.compile(r"(!?)\[[^\]]*\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
 INCLUDE_RE = re.compile(r"""\{%\s*include\s+['"]([^'"]+)['"]""")
@@ -322,35 +322,6 @@ def _key(x: Dict[str, Any]) -> tuple:
     return (x["lang"], x["file"], x["target"], x["why"])
 
 
-FIXABLE = ("links", "brands", "images_missing", "parity")
-MAX_FIXES = 60
-
-
-def findings_to_fix(res: Dict[str, Any], touched: Set[str], renames: Optional[List[Dict[str, Any]]] = None,
-                    ui_names: Optional[List[Dict[str, Any]]] = None, dead: Optional[List[Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
-    """Находки, которые исправляются правкой текста.
-
-    Битые ссылки - всегда: это ошибка независимо от того, когда она появилась. Остальные проверки - если находка появилась
-    в этом релизе или лежит на странице, которую правил пайплайн: массовую правку чужих страниц пайплайн не начинает.
-    Переименования (renames) - упоминания старого названия на других страницах после принятой правки. Отсутствие страницы
-    в одном из языков и картинки без ссылок правкой текста не исправляются. Не более MAX_FIXES, сначала ссылки и новое.
-    """
-    out = []
-    for k in FIXABLE:
-        for x in res.get(k, {}).get("items", []):
-            if x["target"] == "страница":
-                continue
-            if k == "links" or x["new"] or x["file"] in touched:
-                out.append(dict(x, check=k))
-    out += [dict(x, check="rename") for x in renames or []]
-    taken = {(x["lang"], x["file"], x["line"], x["target"]) for x in dead or []}
-    out += [dict(x, check="dead_name") for x in dead or []]
-    out += [dict(x, check="ui_name") for x in ui_names or [] if (x["lang"], x["file"], x["line"], x["target"]) not in taken]
-    order = {"links": 0, "rename": 1, "dead_name": 2, "ui_name": 3}
-    out.sort(key=lambda x: (order.get(x["check"], 2), not x["new"], x["check"], x["file"], x["line"]))
-    return out[:MAX_FIXES]
-
-
 UI_NEAR = 0.75                   # насколько похожим должно быть название в интерфейсе, чтобы считать его возможной заменой
 UI_QUOTED_RE = re.compile(r"«([^»\n]{3,60})»|\"([^\"\n]{3,60})\"|“([^”\n]{3,60})”")
 CODE_LIKE_RE = re.compile(r"\{\{|[/\\_]|\.\w|\d{2,}|^[^A-Za-zА-Яа-яЁё]*$")
@@ -360,23 +331,6 @@ def _same_words(term: str, words: List[str]) -> List[str]:
     """Тексты интерфейса из тех же слов в другом порядке или регистре («Index card and lists» - «Card index and lists»)."""
     bag = sorted(w.lower() for w in re.findall(r"\w+", term))
     return [w for w in words if w != term and sorted(x.lower() for x in re.findall(r"\w+", w)) == bag]
-
-
-def apply_auto_names(ds, docs, findings: List[Dict[str, Any]]) -> List[Dict[str, str]]:
-    """Название, у которого в интерфейсе ровно один вариант из тех же слов, код заменяет сам, без агента."""
-    done = []
-    for x in [f for f in findings if f.get("auto")]:
-        f = f"docs/MD_{x['lang']}/docs/{x['file']}"
-        text = docs.text(f)
-        if text is None:
-            continue
-        q = "[«»\"“”]"                               # все упоминания в кавычках на странице, не только найденное
-        new, n = re.subn("(" + q + ")" + re.escape(x["target"]) + "(" + q + ")", lambda m: m.group(1) + x["auto"] + m.group(2), text)
-        if n:
-            docs.put(f, new)
-            done.append({"file": f, "label": x["auto"], "what": f"«{x['target']}» -> «{x['auto']}» (текст интерфейса, упоминаний: {n})"})
-    docs.save()
-    return done
 
 
 def _inflection(a: str, b: str) -> bool:
@@ -524,8 +478,49 @@ def rename_findings(ds, renames: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
                 if rx.search(line) and (lang, page, n) not in seen:
                     seen.add((lang, page, n))
                     out.append({"lang": lang, "file": page, "line": n, "target": r["old"], "new": True,
-                                "why": f"в правке задачи {r['unit']} «{r['old']}» заменено на «{r['new']}»: {line.strip()[:120]}"})
+                                "why": f"{r.get('source', 'в интерфейсе новой версии')} «{r['old']}» заменено на «{r['new']}»: "
+                                       f"{line.strip()[:120]}"})
     return out
+
+
+def ui_vocabulary(ds) -> Dict[str, Set[str]]:
+    """Все тексты интерфейса новой версии по языкам документации."""
+    lang_of = ds.rules["i18n"]["doc_lang_of_locale"]
+    vocab: Dict[str, Set[str]] = {lang: set() for lang in lang_of.values()}
+    for r in load_json(ds.data_dir / "03_i18n_rows.json")["new"]:
+        if lang_of.get(r["locale"]):
+            vocab[lang_of[r["locale"]]].add(" ".join(r["value"].split()))
+    return vocab
+
+
+def i18n_renames(ds) -> List[Dict[str, Any]]:
+    """Подписи, которые в релизе сменили текст при том же ключе."""
+    lang_of = ds.rules["i18n"]["doc_lang_of_locale"]
+    path = ds.data_dir / "03_i18n_diff.json"
+    out = []
+    for c in (load_json(path).get("changed_same_key") or []) if path.is_file() else []:
+        lang = lang_of.get(c["locale"])
+        old, new = " ".join(c["old"].split()), " ".join(c["new"].split())
+        if lang and old and new and old.lower() != new.lower() and not CODE_LIKE_RE.search(old):
+            out.append({"lang": lang, "old": old, "new": new, "source": f"в релизе подпись `{c['key']}`"})
+    return out
+
+
+def name_findings(ds, pages: Set[str]) -> List[Dict[str, Any]]:
+    """Названия интерфейса в документации, которые нужно проверить: переименованные в релизе, которых нет в новой
+    версии при похожем названии, и названия неиспользуемых ключей. pages - страницы релиза."""
+    vocab = ui_vocabulary(ds)
+    return rename_findings(ds, i18n_renames(ds)) + outdated_names(ds, pages, vocab) + dead_names(ds, pages, vocab)
+
+
+def write_all(ds) -> Dict[str, Any]:
+    """Проверки результата: checks.md в папке прогона, список скриншотов, данные проверок."""
+    res = run_checks(ds)
+    res["screenshots"] = screenshots_to_review(ds)
+    save_text(ds.result_dir / "screenshots.md", render_screenshots(ds, res["screenshots"]))
+    save_json(ds.data_dir / "05_doc_checks.json", res)
+    save_text(ds.run_dir / "checks.md", render_md(ds, res))
+    return res
 
 
 def run_checks(ds) -> Dict[str, Any]:

@@ -1,10 +1,8 @@
-"""Шаги пайплайна. Запуск - через pipeline/cli.py:
+"""Сбор данных релиза для рабочей папки навыка и сравнение результата с документацией техписа.
 
-    python3 -m pipeline collect 2.3.0     # сбор, отбор по правилам, файл проверки review.md
-    python3 -m pipeline agent 2.3.0       # агент: задания, проверка ответов, внесение правок (после проверки review.md)
-    python3 -m pipeline compare 2.3.0     # сравнение с документацией техписа
-
-Все результаты пишутся в output/<набор>/.
+Сбор: чейнджлог, изменения кода, граф импортов, подписи интерфейса, Jira, задачи и оценка правилами, оглавление
+документации, рабочая копия документации, версия интерфейса в документации. Сравнение: три колонки (было, техпис,
+стало) для оценки результата людьми.
 """
 
 from __future__ import annotations
@@ -220,16 +218,25 @@ def step_docs_index(ds: Dataset) -> None:
 
 
 def step_workspace(ds: Dataset, force: bool) -> None:
-    out = ds.result_dir
-    made = DOCS.prepare_workspace(ds.slot(P.SLOT_DOCS_OLD), out, ds.langs, force=force)
-    for m in made:
+    for m in DOCS.prepare_workspace(ds.slot(P.SLOT_DOCS_OLD), ds.result_dir, ds.langs, force=force):
         log(f"рабочая копия документации: {m}")
-    tpl = out / "screenshots.md"
-    if force or not tpl.exists():
-        save_text(tpl, "# Скриншоты к снятию\n\n| Файл доки | Картинка | Действие | Что снять | Задача | Языки |\n| --- | --- | --- | --- | --- | --- |\n")
-    rep = out / "trace.md"
-    if force or not rep.exists():
-        save_text(rep, "# Трассировка: задача → правка\n\n| Задача | Язык | Файл | Что изменено | Правила |\n| --- | --- | --- | --- | --- |\n")
+
+
+def collect(ds: Dataset) -> List[Dict[str, Any]]:
+    """Весь сбор для рабочей папки. Возвращает правки, которые внес код (версия интерфейса в документации)."""
+    from . import draft as DRAFT
+    step_collect(ds)
+    step_classify(ds)
+    step_docs_index(ds)
+    step_workspace(ds, True)
+    units = load_json(ds.data_dir / "05_units.json")
+    edits = DRAFT.bump_versions(ds, units["component_versions"])
+    save_json(ds.data_dir / "07_code_edits.json", edits)
+    changelog = load_json(ds.data_dir / "01_changelog.json")
+    q = DRAFT.jira_queries(units["units"], changelog)
+    if q["exact"]:
+        save_text(ds.data_dir / "jira_query.txt", DRAFT.jira_query_file(q, changelog))
+    return edits
 
 
 def step_reference(ds: Dataset) -> None:
@@ -268,14 +275,6 @@ def step_compare(ds: Dataset) -> None:
         L.append(f"- Скриншотов к проверке: {len(todo)}; картинок, замененных техписом: {len(summary[lang]['reference_images_changed'])}")
         L.append("")
     data = CV.build_data(base, ws, eta, ds.langs)
-    from . import provenance
-    records = provenance.write(ds)
-    for lang, files in data.items():
-        for f in files:
-            page = f"docs/MD_{lang}/docs/{f['path']}"
-            f["sources"] = [{"id": r["id"], "task": r["task"], "title": r["title"],
-                             "start": (r["target"] or {}).get("start")}
-                            for r in records if r["page"] == page]
     save_text(out_dir / "compare.html", CV.render_page(data, f"{ds.profile['title']} · релиз {ds.release}"))
     L.append("Страница сравнения в три колонки (было, техпис, стало): `compare.html`. "
              "Оценку качества текста ставят техпис и ПМ.\n")

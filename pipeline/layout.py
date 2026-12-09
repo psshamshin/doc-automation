@@ -216,19 +216,6 @@ class Dataset:
                 raise DatasetError(f"в папке {d} должна быть ровно одна документация (папка с {P.DOCS_MARKER}), найдено: {len(docs)}")
         return False
 
-    def reference_exposed(self) -> List[str]:
-        """Что из документации техписа и результатов сравнения сейчас лежит там, где это может прочитать агент."""
-        found = []
-        if self.has(P.SLOT_DOCS_REFERENCE) and self.dir in self.slot(P.SLOT_DOCS_REFERENCE).resolve().parents:
-            found.append(self.rel(self.slot(P.SLOT_DOCS_REFERENCE)))
-        for name in (P.OUT_REFERENCE, P.OUT_COMPARE):
-            if (self.run_dir / name).exists():
-                found.append(self.rel(self.run_dir / name))
-        for d in (self.base / P.REFERENCE_DIR,):
-            if d.is_dir() and any(p.name != "README.md" for p in d.iterdir()):
-                found.append(self.rel(d))
-        return found
-
     def jira_files(self) -> List[Path]:
         """Выгрузки Jira: файлы в корне набора данных и в папках, имя которых начинается с 'jira'."""
         out = []
@@ -247,10 +234,6 @@ class Dataset:
     @property
     def result_dir(self) -> Path:
         return getattr(self, "_output_root", self.run_dir) / P.OUT_RESULT
-
-    @property
-    def agent_dir(self) -> Path:
-        return getattr(self, "_output_root", self.run_dir) / P.OUT_AGENT
 
     def rel(self, p) -> str:
         """Путь относительно проекта: результаты не зависят от того, где лежит проект."""
