@@ -1,0 +1,533 @@
+"""Рабочая папка навыка release-docs: подготовка, запуск агента, аудит доступа.
+
+Рабочая папка самодостаточна: копии разрешенных источников (sources/), данные сбора (data/), рабочая копия
+документации (result/), навыки и настройки агента (.claude/), пакет pipeline для скриптов навыка (tools/).
+Агент работает в песочнице Claude Code: читать он может только рабочую папку и системные каталоги.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from argparse import Namespace
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+from . import codemap as CM
+from . import dossier as DOS
+from . import llm as LLM
+from . import product as P
+from .common import ROOT, load_json, log, read_text, save_json, save_text
+from .layout import Dataset, DatasetError
+
+SKILLS_DIR = ROOT / "skills"
+MAIN_SKILL = "release-docs"
+GLOB_CHARS = re.compile(r"[\[\]{}*?!]")
+CLAUDE_HIDDEN_DENY = ("file-history", "todos", "plans")      # в каталоге ~/.claude: копии файлов и планы других сессий
+HIDDEN_DENY = (".codex", ".cursor", ".Trash")                 # история других агентов и корзина
+
+WORKSPACE_GUIDE = """# Рабочая папка документации релиза: {title} {release}
+
+Здесь готовится документация релиза навыком `release-docs` (`.claude/skills/release-docs/SKILL.md`).
+Если в среде нет навыков, прочитай этот файл и следуй ему.
+
+- Документацию правишь в `result/`, источники в `sources/` только читаешь.
+- Документации техписа к этому релизу здесь нет, искать ее за пределами папки не нужно.
+"""
+
+
+# ---------------------------------------------------------------- копии и доступ
+
+def clone(src: Path, dst: Path) -> None:
+    """Копия каталога или файла. На APFS и btrfs копия мгновенная и не занимает места (clonefile, reflink)."""
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if dst.exists():
+        shutil.rmtree(dst) if dst.is_dir() else dst.unlink()
+    cmd = ["cp", "-cR", str(src), str(dst)] if sys.platform == "darwin" else ["cp", "-R", "--reflink=auto", str(src), str(dst)]
+    if subprocess.run(cmd, capture_output=True).returncode != 0:
+        shutil.copytree(src, dst) if src.is_dir() else shutil.copy2(src, dst)
+
+
+def encoded(path: Path) -> str:
+    """Имя каталога, под которым Claude Code хранит данные сессий проекта (журналы, временные файлы)."""
+    return re.sub(r"[^A-Za-z0-9]", "-", str(path))
+
+
+def _rule(path: Path) -> str:
+    p = GLOB_CHARS.sub("?", str(path))
+    return f"Read(/{p}/**)" if path.is_dir() else f"Read(/{p})"
+
+
+def deny_rules(ws: Path, home: Optional[Path] = None, tmp_roots: Optional[List[Path]] = None) -> List[str]:
+    """Запреты чтения для песочницы: вся домашняя папка, кроме пути к рабочей папке, служебных каталогов инструментов
+    и истории других сессий. Список строится от рабочей папки, а не от известных мест документации техписа: так
+    закрыты и копии, о которых никто не помнит."""
+    ws = ws.resolve()
+    home = (home or Path.home()).resolve()
+    rules: List[str] = []
+    if home != ws and home not in ws.parents:
+        rules.append(_rule(home))
+    else:
+        node = ws
+        while node != home:
+            parent = node.parent
+            for e in sorted(parent.iterdir()):
+                if e == node or (parent == home and e.name.startswith(".")):
+                    continue
+                rules.append(_rule(e))
+            node = parent
+        for name in HIDDEN_DENY:
+            if (home / name).exists():
+                rules.append(_rule(home / name))
+        projects = home / ".claude" / "projects"
+        if projects.is_dir():
+            rules += [_rule(e) for e in sorted(projects.iterdir()) if e.name != encoded(ws)]
+        rules += [_rule(home / ".claude" / n) for n in CLAUDE_HIDDEN_DENY if (home / ".claude" / n).exists()]
+    for root in tmp_roots if tmp_roots is not None else sorted(Path("/private/tmp").glob("claude-*")):
+        if root.is_dir() and root not in ws.parents:
+            rules += [_rule(e) for e in sorted(root.iterdir()) if e.name != encoded(ws) and e not in ws.parents and e != ws]
+    if Path("/Volumes").is_dir():
+        rules.append(_rule(Path("/Volumes")))
+    return rules
+
+
+def agent_settings(ws: Path) -> Dict[str, Any]:
+    return {"permissions": {"deny": deny_rules(ws)},
+            "sandbox": {"enabled": True, "autoAllowBashIfSandboxed": True, "allowUnsandboxedCommands": False}}
+
+
+# ---------------------------------------------------------------- досье задачи в Markdown
+
+def _table(rows: List[List[str]], head: List[str]) -> List[str]:
+    def cell(x: Any) -> str:
+        return str(x).replace("|", "\\|").replace("\n", " ")
+    return ["| " + " | ".join(head) + " |", "| " + " | ".join("---" for _ in head) + " |"] + \
+        ["| " + " | ".join(cell(c) for c in r) + " |" for r in rows] + [""]
+
+
+def task_md(unit: Dict[str, Any], d: Optional[Dict[str, Any]], skipped: Optional[str], titles: Dict[str, str],
+            cm: Optional[Dict[str, Any]] = None) -> str:
+    jira = unit.get("jira") or {}
+    L = [f"# {unit['id']}: {jira.get('summary') or ''}".rstrip(": "), ""]
+    L.append(f"Версии чейнджлога: {', '.join(unit.get('versions') or [])}.")
+    L.append(f"Оценка правилами: {'отброшено, ' + skipped if skipped else d['rules'] if d else '-'}.")
+    L.append("Оценка правилами только подсказка: решение принимается по коду.")
+    L.append("")
+    if jira:
+        L += ["## Jira", "", (jira.get("summary") or "").strip(), ""]
+        if (jira.get("description") or "").strip():
+            L += [jira["description"].strip()[:3000], ""]
+    L += ["## Чейнджлог", ""]
+    for e in unit["entries"]:
+        flags = e.get("_flags") or {}
+        note = "" if flags.get("significant") else " (другой продукт)" if flags.get("other_product") else \
+            " (тест)" if flags.get("test") else " (техническая)"
+        L.append(f"- {e['version']}, {e['section']}: {e['text']}{note}")
+    L.append("")
+    if d and d.get("final_build"):
+        L += ["## Что доходит до сборки", "", d["final_build"], ""]
+    if d and d["ui_labels"]:
+        L += ["## Подписи интерфейса, измененные в задаче", ""]
+        L += _table([[x.get("key", ""), x.get("state", ""), x.get("en_old", ""), x.get("en", ""), x.get("ru_old", ""), x.get("ru", "")]
+                     for x in d["ui_labels"]], ["Ключ", "Изменение", "EN было", "EN", "RU было", "RU"])
+    if d and d["screen_labels"]:
+        L += ["## Другие подписи того же экрана", ""]
+        L += _table([[x["key"], x["en"], x.get("ru", "")] for x in d["screen_labels"]], ["Ключ", "EN", "RU"])
+    if d and d.get("undocumented_labels"):
+        L += ["Подписи экрана, которых нет в английской документации: " + "; ".join(f'"{x}"' for x in d["undocumented_labels"]), ""]
+    files = unit.get("files") or []
+    if files:
+        L += ["## Измененные файлы", "", "Полный diff: `scripts/tasks.py diff " + unit["id"] + "`.", ""]
+        L += _table([[f["path"], f.get("status", ""), f"+{f.get('added_lines', 0)} -{f.get('removed_lines', 0)}",
+                      f.get("category", ""), "да" if f.get("reachable_from_app") else "нет", "да" if f.get("relevant") else "нет"]
+                     for f in files], ["Файл", "Статус", "Строки", "Тип", "Подключен в приложении", "Относится к продукту"])
+    if cm:
+        L += CM.task_section([f["path"] for f in files if f.get("relevant")] or [f["path"] for f in files], cm)
+    if d and d["code"]:
+        L += ["## Ключевые строки кода", "", "```", *d["code"], "```", ""]
+    if d and d["pages"]:
+        L += ["## Где изменение вероятнее всего описано (поиск по словам)", ""]
+        L += [f"- `{p['page']}` ({titles.get(p['page'], '')})" for p in d["pages"]] + [""]
+    if d and d.get("related"):
+        L += ["## Связанные задачи", ""] + [f"- {r['id']} ({r['version']}): {r['summary']}" for r in d["related"]] + [""]
+    return "\n".join(L).rstrip() + "\n"
+
+
+def release_md(ds: Dataset, units: List[Dict[str, Any]], tasks: List[str], skipped: Dict[str, str], D: Dict[str, Any],
+               review: Dict[str, Any], only: List[str]) -> str:
+    v = ds.versions
+    L = [f"# Релиз {ds.profile['title']} {v['release']}", ""]
+    L += _table([["Продукт", ds.profile["title"]], ["Новый релиз", v["release"]], ["Дата", v.get("release_date") or "неизвестна"],
+                 ["Интерфейс", f"{v['ui_old']} -> {v['ui_new']}"], ["Документация прошлого релиза", v.get("docs_base_version") or "-"],
+                 ["Языки документации", ", ".join(ds.langs)], ["Руководства", ", ".join(ds.profile["guide_dirs"])],
+                 ["Задач в работе", str(len(tasks))], ["Отброшено правилами", str(len(skipped))]], ["Что", "Значение"])
+    if only:
+        L += [f"Тестовый прогон: в работе только задачи {', '.join(only)}. Остальные задачи релиза не разбираются.", ""]
+    edits = review.get("code_edits") or []
+    if edits:
+        L += ["## Что уже сделал код", ""]
+        L += [f"- [{e['lang']}] `{e['file']}`: {e['variable']} {e['old']} -> {e['new']}" for e in edits] + [""]
+    if D.get("deploy_config"):
+        L += ["## Изменения параметров сборки приложения", "",
+              "Заказчик получает готовую сборку: параметры описываются через результат для пользователя, а не как параметры.", ""]
+        L += [f"- {x}" for x in D["deploy_config"]] + [""]
+    return "\n".join(L).rstrip() + "\n"
+
+
+def tasks_md(units: List[Dict[str, Any]], tasks: Dict[str, Any], skipped: Dict[str, str], titles: Dict[str, str]) -> str:
+    L = ["# Задачи релиза", "", "Подробно: `scripts/tasks.py show <ID>`. Оценка правилами только подсказка.", ""]
+    rows = []
+    for u in units:
+        if u["id"] not in tasks:
+            continue
+        d = tasks[u["id"]]
+        pages = ", ".join(p["page"] for p in d["pages"][:2])
+        rows.append([u["id"], ", ".join(u.get("versions") or []), ((u.get("jira") or {}).get("summary") or
+                     (u["entries"][0]["text"] if u["entries"] else ""))[:120], d["rules"][:110], pages])
+    L += _table(rows, ["Задача", "Версии", "Суть", "Оценка правилами", "Вероятные страницы"])
+    gone = [[u["id"], ((u.get("jira") or {}).get("summary") or (u["entries"][0]["text"] if u["entries"] else ""))[:120], skipped[u["id"]][:160]]
+            for u in units if u["id"] in skipped]
+    if gone:
+        L += ["## Отброшено правилами", "", "Просмотри: если изменение видно пользователю продукта, разбери задачу.", ""]
+        L += _table(gone, ["Задача", "Суть", "Почему"])
+    return "\n".join(L).rstrip() + "\n"
+
+
+# ---------------------------------------------------------------- подготовка
+
+def stored_code_map(repo: str, app_dir: str) -> Path:
+    return ROOT / "knowledge" / "repos" / repo / CM.slug(app_dir)
+
+
+def stored_doc_map(product: str) -> Tuple[Path, Path]:
+    base = ROOT / "knowledge" / "products"
+    return base / f"{product}.doc-map.md", base / f"{product}.doc-map.json"
+
+
+def build_code_map(ds: Dataset, ws: Path, all_units: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Факты о коде новой версии и описания из сохраненной разметки репозитория (если он уже размечался)."""
+    reach = load_json(ds.data_dir / "02_reachability.json")
+    rows = load_json(ds.data_dir / "03_i18n_rows.json")
+    docs = {}
+    for lang in ds.langs:
+        root = ds.result_dir / f"MD_{lang}" / "docs"
+        docs[lang] = {q.relative_to(root).as_posix(): read_text(q) or "" for d in ds.profile["guide_dirs"]
+                      for q in sorted((root / d).rglob("*.md"))}
+    cm = CM.build(ds.slot(P.SLOT_CODE_OLD), ds.slot(P.SLOT_CODE_NEW), ds.profile["app_dir"], reach["entry_dirs"], rows["new"],
+                  ds.rules["i18n"]["doc_lang_of_locale"], load_json(ds.data_dir / "03_i18n_usage.json"), docs,
+                  reach.get("build_gates_new", []))
+    repo = CM.repo_id(ds.slot(P.SLOT_CODE_NEW))
+    stored = stored_code_map(repo, ds.profile["app_dir"])
+    old_meta = load_json(stored / "meta.json") if (stored / "meta.json").is_file() else {}
+    fm = cm["file_module"]
+    changed = {fm.get(f["path"]) or CM.module_of(f["path"]) for u in all_units for f in u["files"]}
+    meta = {"repo": repo, "app": ds.profile["app_dir"], "version": ds.versions["ui_new"],
+            "stored_version": old_meta.get("version"), "verified": False, "rounds": []}
+    states = CM.write_map(cm, ws / "work" / "code-map", f"{ds.profile['title']} {ds.versions['ui_new']}", meta,
+                          stored if old_meta else None, changed)
+    save_json(ds.data_dir / "code_map.json", cm)
+    log(f"разметка кода: модулей {len(states)}, к разметке {sum(1 for s in states.values() if s != 'kept')}, "
+        f"сохраненная разметка: {old_meta.get('version') or 'нет'}")
+    return cm
+
+
+def prepare(dataset: str, ws: Path, only: Optional[List[str]] = None, force: bool = False) -> Dataset:
+    ws = ws.expanduser().resolve()
+    if ws.exists() and any(ws.iterdir()) and not force:
+        raise DatasetError(f"папка {ws} не пуста: укажите новую или добавьте --force")
+    if ws.exists() and force:
+        shutil.rmtree(ws)
+    src = Dataset(dataset, out=str(ws / "_probe"))
+    src_root = src.dir.resolve()
+    if src_root in ws.parents or ws == src_root:
+        raise DatasetError("рабочая папка не может лежать внутри набора данных")
+    sources = ws / "sources"
+    for slot in (P.SLOT_CODE_OLD, P.SLOT_CODE_NEW, P.SLOT_DOCS_OLD):
+        p = src.slot(slot).resolve()
+        clone(p, sources / p.relative_to(src_root))
+    for f in src.jira_files() + [src.dir / P.DATASET_FILE]:
+        if f.is_file():
+            clone(f, sources / f.resolve().relative_to(src_root))
+    shutil.rmtree(ws / "_probe", ignore_errors=True)
+
+    ds = Dataset(str(sources), out=str(ws))
+    from . import cli
+    cli.cmd_collect(ds, Namespace(release=None, force=True))
+    for name in ("review.md", "checks.md", "jira_query.txt"):           # файлы прежнего потока: в данные сбора
+        if (ws / name).is_file():
+            shutil.move(str(ws / name), str(ds.data_dir / ("before-" + name if name == "checks.md" else name)))
+    (ds.result_dir / "trace.md").unlink(missing_ok=True)
+    shutil.rmtree(ws / P.OUT_WORKSPACE, ignore_errors=True)
+
+    all_units = load_json(ds.data_dir / "05_units.json")["units"]
+    cm = build_code_map(ds, ws, all_units)
+    D = DOS.build(ds, all_units)
+    units, tasks, skipped = all_units, D["tasks"], D["skipped"]
+    if only:
+        units = [u for u in units if u["id"] in only]
+        tasks = {k: x for k, x in tasks.items() if k in only}
+        skipped = {k: x for k, x in skipped.items() if k in only}
+    from . import draft as DRAFT
+    titles = DRAFT.page_titles(load_json(ds.data_dir / "06_docs_index.json"), "eng")
+    work = ws / "work"
+    for u in units:
+        save_text(work / "tasks" / f"{u['id'].replace(':', '_').replace('#', '_')}.md",
+                  task_md(u, tasks.get(u["id"]), skipped.get(u["id"]), titles, cm))
+    save_text(work / "tasks.md", tasks_md(units, tasks, skipped, titles))
+    review = load_json(ds.data_dir / "07_review.json")
+    save_text(work / "release.md", release_md(ds, units, list(tasks), skipped, D, review, only or []))
+    save_json(ds.data_dir / "skill_tasks.json", {"tasks": [u["id"] for u in units]})
+    dm, dm_meta = stored_doc_map(ds.profile["name"])
+    if dm.is_file():
+        shutil.copy2(dm, work / "doc-map.md")
+        if dm_meta.is_file():
+            shutil.copy2(dm_meta, work / "doc-map.meta.json")
+    (work / "review").mkdir(parents=True, exist_ok=True)
+
+    tools = ws / "tools"
+    shutil.copytree(ROOT / "pipeline", tools / "pipeline", ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copytree(ROOT / "knowledge", tools / "knowledge", ignore=shutil.ignore_patterns("repos"))
+    claude = ws / ".claude"
+    for skill in sorted(SKILLS_DIR.iterdir()):
+        if (skill / "SKILL.md").is_file():
+            shutil.copytree(skill, claude / "skills" / skill.name, ignore=shutil.ignore_patterns("__pycache__", "agents"))
+        for agent in sorted((skill / "agents").glob("*.md")) if (skill / "agents").is_dir() else []:
+            (claude / "agents").mkdir(parents=True, exist_ok=True)
+            shutil.copy2(agent, claude / "agents" / agent.name)
+    save_json(claude / "settings.json", agent_settings(ws))
+    guide = WORKSPACE_GUIDE.format(title=ds.profile["title"], release=ds.release)
+    save_text(ws / "CLAUDE.md", guide)
+    save_text(ws / "AGENTS.md", guide)
+    log(f"рабочая папка: {ws} (задач {len(tasks)}, отброшено правилами {len(skipped)})")
+    return ds
+
+
+# ---------------------------------------------------------------- этапы работы агента
+
+HEADLESS = (" Работа идет без участия человека: вопросы не задавай, записывай их в отчет. Раунды проверки запускает "
+            "команда подготовки отдельными сессиями, сам проверяющих не запускай.")
+PROMPTS = {
+    "map": "Выполни навык repo-map в этой рабочей папке: опиши все модули из списка «К разметке» в work/code-map/status.md "
+           "и блок «Функции продукта» в work/code-map/README.md, затем запусти mapcheck.py code и исправь найденное.",
+    "map-fix": "Исправь разметку кода по замечаниям work/code-map/review-{n}.md (навык repo-map): исправь описания или "
+               "ответь под замечанием «Не согласен: ...» с доказательством из кода. Затем mapcheck.py code.",
+    "doc-map": "Выполни навык doc-map в этой рабочей папке: построй полную карту документации work/doc-map.md по всем "
+               "страницам руководств, затем запусти mapcheck.py doc и исправь найденное.",
+    "doc-map-fix": "Исправь карту документации по замечаниям work/doc-map-review-{n}.md (навык doc-map): исправь карту или "
+                   "ответь под замечанием «Не согласен: ...» с доказательством. Затем mapcheck.py doc.",
+    "docs": "Подготовь документацию релиза в этой рабочей папке навыком release-docs: выполни все шаги навыка до итогового "
+            "отчета work/report.md. Карты кода и документации уже построены и проверены.",
+    "docs-fix": "Исправь правки документации по замечаниям work/review/round-{n}.md (навык release-docs): английские и русские "
+                "страницы, release notes через rn.py, журнал work/log.md и отчет work/report.md. Если не согласен, ответь под "
+                "замечанием «Не согласен: ...» с доказательством. Затем check.py.",
+}
+REVIEWS = {
+    "map": ("map-reviewer", "work/code-map/review-{n}.md",
+            "Раунд {n} проверки разметки кода по .claude/skills/repo-map/references/verify.md. Замечания запиши в "
+            "work/code-map/review-{n}.md, последней строкой «Замечаний: N»."),
+    "doc-map": ("map-reviewer", "work/doc-map-review-{n}.md",
+                "Раунд {n} проверки карты документации work/doc-map.md по .claude/skills/doc-map/references/verify.md. "
+                "Замечания запиши в work/doc-map-review-{n}.md, последней строкой «Замечаний: N»."),
+    "docs": ("doc-reviewer", "work/review/round-{n}.md",
+             "Раунд {n} проверки правок документации релиза по .claude/skills/release-docs/references/review.md. "
+             "Раунд 1: все задачи из work/log.md. Раунд 2 и следующие: задачи с замечаниями раунда {prev} "
+             "(work/review/round-{prev}.md, исправлены ли, обоснован ли ответ «Не согласен») и страницы, измененные после "
+             "него. Замечания запиши в work/review/round-{n}.md по задачам, последней строкой «Замечаний: N»."),
+}
+ISSUES_RE = re.compile(r"Замечаний:\s*(\d+)")
+
+
+def count_issues(path: Path) -> Optional[int]:
+    found = ISSUES_RE.findall(read_text(path) or "")
+    return int(found[-1]) if found else None
+
+
+def audit(ws: Path, session: Path) -> Dict[str, Any]:
+    """Что агент делал: инструменты, обращения за пределы рабочей папки, отказы доступа, затраты."""
+    ws_s = str(ws.resolve())
+    tools: Dict[str, int] = {}
+    outside, denied = set(), []
+    result: Dict[str, Any] = {}
+    path_re = re.compile(r"(/(?:Users|Volumes|private|tmp|home)/[^\s\"'`|;>)]+)")
+    for line in (read_text(session) or "").splitlines():
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        if ev.get("type") == "result":
+            result = ev
+        msg = ev.get("message") or {}
+        content = msg.get("content") if isinstance(msg, dict) else None
+        for c in content if isinstance(content, list) else []:
+            if not isinstance(c, dict):
+                continue
+            if c.get("type") == "tool_use":
+                tools[c["name"]] = tools.get(c["name"], 0) + 1
+                for p in path_re.findall(json.dumps(c.get("input"), ensure_ascii=False)):
+                    if not p.startswith(ws_s):
+                        outside.add(p[:200])
+            if c.get("type") == "tool_result":
+                body = json.dumps(c.get("content"), ensure_ascii=False)
+                if "Operation not permitted" in body or "denied by your permission" in body:
+                    denied.append(body[:300])
+    usage = result.get("usage") or {}
+    return {"seconds": round((result.get("duration_ms") or 0) / 1000), "turns": result.get("num_turns") or 0,
+            "cost_usd": result.get("total_cost_usd") or 0, "is_error": result.get("is_error"), "result": (result.get("result") or "")[:2000],
+            "input_tokens": (usage.get("input_tokens") or 0) + (usage.get("cache_read_input_tokens") or 0) + (usage.get("cache_creation_input_tokens") or 0),
+            "output_tokens": usage.get("output_tokens") or 0, "tools": tools, "outside_paths": sorted(outside),
+            "access_denied": denied[:50], "permission_denials": result.get("permission_denials") or []}
+
+
+class Runner:
+    """Этапы работы агента отдельными сессиями. Пройденные этапы записаны в agent/stages.json: после остановки
+    (лимит модели) повторный запуск продолжает со следующего этапа."""
+
+    def __init__(self, ws: Path, model: str, only: List[str], max_rounds: int = 3):
+        self.ws, self.model, self.only, self.max_rounds = ws.resolve(), model, only, max_rounds
+        self.dir = self.ws / "agent"
+        self.dir.mkdir(parents=True, exist_ok=True)
+        self.state = load_json(self.dir / "stages.json") if (self.dir / "stages.json").is_file() else {"done": [], "sessions": {}}
+
+    def _save(self) -> None:
+        save_json(self.dir / "stages.json", self.state)
+
+    def session(self, name: str, text: str, agent: Optional[str] = None) -> Dict[str, Any]:
+        if name in self.state["done"]:
+            return self.state["sessions"].get(name, {})
+        text += HEADLESS if agent is None else " Работа идет без участия человека."
+        if self.only and agent is None:
+            text += f" Это тестовый прогон: задачи релиза только {', '.join(self.only)}."
+        cmd = ["claude", "-p", text, "--model", self.model, "--permission-mode", "acceptEdits", "--permission-prompts", "none",
+               "--allowedTools", "Skill", "Agent", "TodoWrite", "Read", "Edit", "Write", "Bash",
+               "--strict-mcp-config", "--output-format", "stream-json", "--verbose"] + (["--agent", agent] if agent else [])
+        log(f"этап {name}: {agent or 'основной агент'}, {self.model}")
+        t0 = time.time()
+        path = self.dir / f"{name}.jsonl"
+        with open(path, "w", encoding="utf-8") as out, open(self.dir / f"{name}.err", "w", encoding="utf-8") as err:
+            code = subprocess.run(cmd, cwd=self.ws, stdout=out, stderr=err, stdin=subprocess.DEVNULL,
+                                  env={**os.environ, "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"}).returncode
+        rep = audit(self.ws, path)
+        rep.update(exit_code=code, wall_seconds=round(time.time() - t0))
+        self.state["sessions"][name] = {k: rep[k] for k in ("wall_seconds", "turns", "cost_usd", "input_tokens", "output_tokens",
+                                                            "tools", "outside_paths", "exit_code", "is_error")}
+        self._save()
+        if rep["is_error"] and LLM.LIMIT_RE.search(rep["result"] + (read_text(self.dir / f"{name}.err") or "")):
+            raise LLM.LimitError(rep["result"][:200])
+        if code != 0 and not rep["turns"]:
+            raise DatasetError(f"этап {name} не выполнен (код {code}): {self.dir / (name + '.err')}")
+        self.state["done"].append(name)
+        self._save()
+        log(f"этап {name}: {rep['wall_seconds']} с, ходов {rep['turns']}, ${rep['cost_usd']}")
+        return rep
+
+    def rounds(self, kind: str) -> bool:
+        """Раунды проверки отдельным агентом и исправления, пока раунд не пройдет без замечаний."""
+        agent, file, text = REVIEWS[kind]
+        fix = {"map": "map-fix", "doc-map": "doc-map-fix", "docs": "docs-fix"}[kind]
+        for n in range(1, self.max_rounds + 1):
+            self.session(f"review-{kind}-{n}", text.format(n=n, prev=n - 1), agent=agent)
+            k = count_issues(self.ws / file.format(n=n))
+            self.state.setdefault("rounds", {}).setdefault(kind, {})[str(n)] = k
+            self._save()
+            log(f"проверка {kind}, раунд {n}: замечаний {k if k is not None else 'нет файла'}")
+            if k == 0:
+                return True
+            if k is not None:
+                self.session(f"{fix}-{n}", PROMPTS[fix].format(n=n))
+        return False
+
+    def run(self) -> None:
+        work = self.ws / "work"
+        meta_path = work / "code-map" / "meta.json"
+        meta = load_json(meta_path)
+        if any(s != "kept" for s in meta["states"].values()) or not meta.get("stored_version"):
+            self.session("map", PROMPTS["map"])
+            meta = load_json(meta_path)
+            meta["verified"] = self.rounds("map")
+            meta["rounds"] = self.state.get("rounds", {}).get("map", {})
+            save_json(meta_path, meta)
+        dm_meta = load_json(work / "doc-map.meta.json") if (work / "doc-map.meta.json").is_file() else {}
+        if not dm_meta.get("verified"):
+            self.session("doc-map", PROMPTS["doc-map"])
+            ok = self.rounds("doc-map")
+            save_json(work / "doc-map.meta.json", {"verified": ok, "rounds": self.state.get("rounds", {}).get("doc-map", {})})
+        self.session("docs", PROMPTS["docs"])
+        self.rounds("docs")
+
+    def totals(self) -> Dict[str, Any]:
+        s = self.state["sessions"].values()
+        tools: Dict[str, int] = {}
+        for x in s:
+            for k, v in (x.get("tools") or {}).items():
+                tools[k] = tools.get(k, 0) + v
+        return {"seconds": sum(x.get("wall_seconds", 0) for x in s), "turns": sum(x.get("turns", 0) for x in s),
+                "cost_usd": round(sum(x.get("cost_usd", 0) for x in s), 2), "input_tokens": sum(x.get("input_tokens", 0) for x in s),
+                "output_tokens": sum(x.get("output_tokens", 0) for x in s), "tools": tools,
+                "outside_paths": sorted({p for x in s for p in x.get("outside_paths", [])}),
+                "rounds": self.state.get("rounds", {}), "stages": list(self.state["sessions"])}
+
+
+def save_maps(ws: Path, ds: Dataset) -> List[str]:
+    """Проверенная без замечаний разметка сохраняется в базу знаний проекта для следующих релизов."""
+    saved = []
+    meta = load_json(ws / "work" / "code-map" / "meta.json")
+    if meta.get("verified"):
+        dst = stored_code_map(meta["repo"], meta["app"])
+        shutil.rmtree(dst, ignore_errors=True)
+        dst.mkdir(parents=True)
+        shutil.copy2(ws / "work" / "code-map" / "README.md", dst / "README.md")
+        shutil.copytree(ws / "work" / "code-map" / "modules", dst / "modules")
+        save_json(dst / "meta.json", {k: meta[k] for k in ("repo", "app", "version", "rounds")})
+        saved.append(str(dst))
+    dm_meta = load_json(ws / "work" / "doc-map.meta.json") if (ws / "work" / "doc-map.meta.json").is_file() else {}
+    if dm_meta.get("verified") and (ws / "work" / "doc-map.md").is_file():
+        md, mj = stored_doc_map(ds.profile["name"])
+        shutil.copy2(ws / "work" / "doc-map.md", md)
+        save_json(mj, dict(dm_meta, docs_version=ds.versions.get("docs_base_version")))
+        saved.append(str(md))
+    return saved
+
+
+def finish(ws: Path) -> None:
+    """После агента: проверки документации, список скриншотов, сохранение проверенной разметки."""
+    ds = Dataset(str(ws / "sources"), out=str(ws))
+    from . import cli
+    cli.run_doc_checks(ds)
+    for s in save_maps(ws, ds):
+        log(f"разметка сохранена: {s}")
+
+
+def cmd_skill(dataset: Optional[str], args) -> None:
+    if not args.out:
+        raise DatasetError("укажите рабочую папку: --out <папка>")
+    ws = Path(args.out).expanduser().resolve()
+    only = [x.strip() for x in (args.tasks or "").split(",") if x.strip()]
+    if (ws / "work" / "tasks.md").is_file() and (ws / "tools" / "pipeline").is_dir() and not args.force:
+        log(f"рабочая папка уже подготовлена: {ws}")         # подготовить один раз, агента запускать отдельно
+    else:
+        prepare(dataset, ws, only, force=args.force)
+    if args.prepare_only:
+        log(f"откройте {ws} в Claude Code и попросите подготовить документацию релиза навыком release-docs")
+        return
+    runner = Runner(ws, args.model, only)
+    try:
+        runner.run()
+    except LLM.LimitError as e:
+        save_json(ws / "agent" / "audit.json", runner.totals())
+        raise DatasetError(f"исчерпан лимит модели ({e}). Запустите ту же команду после сброса лимита: пройденные этапы "
+                           f"не повторяются (agent/stages.json)")
+    finish(ws)
+    tot = runner.totals()
+    save_json(ws / "agent" / "audit.json", tot)
+    save_json(ws / "agent" / "runtime.json", {"seconds": tot["seconds"], "backend": "claude", "model": args.model,
+                                              "llm": {"calls": tot["turns"], "input": tot["input_tokens"],
+                                                      "output": tot["output_tokens"], "cost_usd": tot["cost_usd"]}})
+    log(f"агент: {tot['seconds']} с, ходов {tot['turns']}, ${tot['cost_usd']}, раунды проверки {tot['rounds']}")
+    if tot["outside_paths"]:
+        log(f"обращения за пределы рабочей папки: {len(tot['outside_paths'])} (agent/audit.json)")
+    log(f"итог агента: {ws / 'work' / 'report.md'}")
