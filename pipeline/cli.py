@@ -6,6 +6,7 @@
     python3 -m pipeline compare <набор>    сравнение результата с документацией техписа
     python3 -m pipeline versions <набор>   показать, какие версии определились
     python3 -m pipeline learn <набор>      записать релизы из документации в базу знаний
+    python3 -m pipeline skill <набор> --out <папка>   рабочая папка навыка release-docs и запуск агента
 
 <набор> - имя папки в input/ или путь к папке с данными.
 """
@@ -228,7 +229,7 @@ COMMANDS = {"run": cmd_run, "facts": facts.run, "collect": cmd_collect, "check":
 
 def main(argv: Optional[List[str]] = None) -> None:
     ap = argparse.ArgumentParser(prog="python3 -m pipeline", description="Автоматизация документации LUNA POINT (продукт выбирается по данным, профили в knowledge/products)")
-    ap.add_argument("command", choices=list(COMMANDS))
+    ap.add_argument("command", choices=list(COMMANDS) + ["skill"])
     ap.add_argument("dataset", nargs="?", help="имя папки в input/ или путь к папке с данными; можно не указывать, если набор один")
     ap.add_argument("--out", help="куда писать результаты (по умолчанию output/<набор>)")
     ap.add_argument("--release", help="версия нового релиза, если она не определилась сама; запоминается в базе знаний")
@@ -241,8 +242,20 @@ def main(argv: Optional[List[str]] = None) -> None:
     ap.add_argument("--timeout", type=int, default=1800, help="agent: секунд на одно задание")
     ap.add_argument("--task-id", action="append", help="facts: ID задачи, допускается несколько")
     ap.add_argument("--legacy", action="store_true", help="run: прежний поток (facts + задания агента)")
+    ap.add_argument("--tasks", help="skill: только эти задачи через запятую (тестовый прогон)")
+    ap.add_argument("--prepare-only", action="store_true", help="skill: только подготовить рабочую папку, агента не запускать")
+    ap.add_argument("--model", default="sonnet", help="skill: модель агента (по умолчанию sonnet)")
     args = ap.parse_args(argv)
     t0 = time.time()
+    if args.command == "skill":                   # своя рабочая папка: набор данных копируется в нее
+        from . import skillrun
+        try:
+            skillrun.cmd_skill(args.dataset, args)
+        except DatasetError as e:
+            print(f"ошибка: {e}", file=sys.stderr)
+            raise SystemExit(2)
+        log(f"готово за {time.time() - t0:.1f} с")
+        return
     try:
         ds = Dataset(args.dataset, out=args.out, release=args.release)
         for a in ds.unpacked:
