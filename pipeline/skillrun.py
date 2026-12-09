@@ -15,11 +15,12 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 
 from . import codemap as CM
 from . import dossier as DOS
 from . import llm as LLM
+from . import mapstore as MAP
 from . import product as P
 from .common import ROOT, load_json, log, read_text, save_json, save_text
 from .layout import Dataset, DatasetError
@@ -32,8 +33,8 @@ HIDDEN_DENY = (".codex", ".cursor", ".Trash")                 # история �
 
 WORKSPACE_GUIDE = """# Рабочая папка документации релиза: {title} {release}
 
-Здесь готовится документация релиза навыком `release-docs` (`.claude/skills/release-docs/SKILL.md`).
-Если в среде нет навыков, прочитай этот файл и следуй ему.
+Здесь готовится документация релиза. Прочитай `skills/release-docs/SKILL.md` и используй его инструкции.
+Все команды навыка запускаются из этой рабочей папки.
 
 - Документацию правишь в `result/`, источники в `sources/` только читаешь.
 - Документации техписа к этому релизу здесь нет, искать ее за пределами папки не нужно.
@@ -209,16 +210,7 @@ def tasks_md(units: List[Dict[str, Any]], tasks: Dict[str, Any], skipped: Dict[s
 
 # ---------------------------------------------------------------- подготовка
 
-def stored_code_map(repo: str, app_dir: str) -> Path:
-    return ROOT / "knowledge" / "repos" / repo / CM.slug(app_dir)
-
-
-def stored_doc_map(product: str) -> Tuple[Path, Path]:
-    base = ROOT / "knowledge" / "products"
-    return base / f"{product}.doc-map.md", base / f"{product}.doc-map.json"
-
-
-def build_code_map(ds: Dataset, ws: Path, all_units: List[Dict[str, Any]]) -> Dict[str, Any]:
+def build_code_map(ds: Dataset, ws: Path, store: MAP.Store) -> Dict[str, Any]:
     """Факты о коде новой версии и описания из сохраненной разметки репозитория (если он уже размечался)."""
     reach = load_json(ds.data_dir / "02_reachability.json")
     rows = load_json(ds.data_dir / "03_i18n_rows.json")
@@ -231,30 +223,71 @@ def build_code_map(ds: Dataset, ws: Path, all_units: List[Dict[str, Any]]) -> Di
                   ds.rules["i18n"]["doc_lang_of_locale"], load_json(ds.data_dir / "03_i18n_usage.json"), docs,
                   reach.get("build_gates_new", []))
     repo = CM.repo_id(ds.slot(P.SLOT_CODE_NEW))
-    stored = stored_code_map(repo, ds.profile["app_dir"])
-    old_meta = load_json(stored / "meta.json") if (stored / "meta.json").is_file() else {}
-    fm = cm["file_module"]
-    changed = {fm.get(f["path"]) or CM.module_of(f["path"]) for u in all_units for f in u["files"]}
-    meta = {"repo": repo, "app": ds.profile["app_dir"], "version": ds.versions["ui_new"],
-            "stored_version": old_meta.get("version"), "verified": False, "rounds": []}
+    app, version = ds.profile["app_dir"], ds.versions["ui_new"]
+    stored = store.find("code", version, repo=repo, app=app) or {}
+    draft = store.find("code-draft", version, repo=repo, app=app) if not stored else None
+    if draft and draft["version"] != version:
+        draft = None
+    if draft:
+        stored = draft
+    inventory = MAP.code_inventory(cm, ds.slot(P.SLOT_CODE_NEW))
+    changes = MAP.delta(stored.get("inventory", {}), inventory)
+    changed = set(changes["changed"])
+    meta = {"repo": repo, "app": app, "version": version, "product": ds.profile["name"],
+            "stored_version": stored.get("version"), "inventory": inventory, "changes": changes,
+            "review_all": bool(draft),
+            "verified": bool(not draft and stored.get("overview") and not any(changes.values())
+                             and all(stored.get("descriptions", {}).get(name) for name in inventory)), "rounds": []}
     states = CM.write_map(cm, ws / "work" / "code-map", f"{ds.profile['title']} {ds.versions['ui_new']}", meta,
-                          stored if old_meta else None, changed)
+                          stored, changed)
     save_json(ds.data_dir / "code_map.json", cm)
     log(f"разметка кода: модулей {len(states)}, к разметке {sum(1 for s in states.values() if s != 'kept')}, "
-        f"сохраненная разметка: {old_meta.get('version') or 'нет'}")
+        f"сохраненная разметка: {stored.get('version') or 'нет'}")
     return cm
 
 
-def prepare(dataset: str, ws: Path, only: Optional[List[str]] = None, force: bool = False) -> Dataset:
+def prepare_doc_map(ds: Dataset, work: Path, store: MAP.Store) -> None:
+    version = ds.versions.get("docs_base_version") or "unknown"
+    scope = {"guides": ds.profile["guide_dirs"]}
+    stored = store.find("docs", version, **scope) or {}
+    inventory = MAP.doc_inventory(ds)
+    changes = MAP.delta(stored.get("inventory", {}), inventory)
+    draft = store.root / "docs-draft" / f"{version}.md"
+    if stored:
+        save_text(work / "doc-map.md", stored["text"])
+    else:
+        legacy = ds.base / "knowledge" / "products" / f"{ds.profile['name']}.doc-map.md"
+        for source in (draft, legacy):
+            if source.is_file():
+                shutil.copy2(source, work / "doc-map.md")
+                break
+    save_json(work / "doc-map.meta.json", dict(scope, inventory=inventory, version=version,
+                                               product=ds.profile["name"], stored_version=stored.get("version"),
+                                               review_all=not stored and draft.is_file(),
+                                               verified=bool(stored) and not any(changes.values())))
+    lines = ["# Изменения исходной документации для карты", "", f"Базовая документация {version}."]
+    if stored:
+        lines += [f"Сохраненная карта от версии {stored['version']}."]
+    else:
+        lines += ["Проверенной карты в хранилище нет. Нужна полная сверка документации."]
+    for key, label in (("added", "Добавлены"), ("changed", "Изменены"), ("removed", "Удалены")):
+        lines += ["", f"## {label}", ""] + [f"- `{p}`" for p in changes[key]]
+    save_text(work / "doc-map-changes.md", "\n".join(lines) + "\n")
+
+
+def prepare(dataset: Optional[str], ws: Path, only: Optional[List[str]] = None, force: bool = False,
+            product: Optional[str] = None, release: Optional[str] = None) -> Dataset:
     ws = ws.expanduser().resolve()
     if ws.exists() and any(ws.iterdir()) and not force:
         raise DatasetError(f"папка {ws} не пуста: укажите новую или добавьте --force")
-    if ws.exists() and force:
-        shutil.rmtree(ws)
-    src = Dataset(dataset, out=str(ws / "_probe"))
+    src = Dataset(dataset, out=str(ws / "_probe"), product=product, release=release)
     src_root = src.dir.resolve()
     if src_root in ws.parents or ws == src_root:
         raise DatasetError("рабочая папка не может лежать внутри набора данных")
+    if ws in src_root.parents:
+        raise DatasetError("набор данных не может лежать внутри рабочей папки")
+    if ws.exists() and force:
+        shutil.rmtree(ws)
     sources = ws / "sources"
     for slot in (P.SLOT_CODE_OLD, P.SLOT_CODE_NEW, P.SLOT_DOCS_OLD):
         p = src.slot(slot).resolve()
@@ -262,14 +295,15 @@ def prepare(dataset: str, ws: Path, only: Optional[List[str]] = None, force: boo
     for f in src.jira_files() + [x for x in sorted(src.dir.iterdir()) if x.is_file()]:   # файлы набора: Jira, dataset.json и
         if f.is_file() and f.suffix.lower() not in (".zip", ".gz", ".tgz", ".tar"):  # то, на что он ссылается; не архивы
             clone(f, sources / f.resolve().relative_to(src_root))
-    shutil.rmtree(ws / "_probe", ignore_errors=True)
+    save_json(sources / P.DATASET_FILE, dict(src.overrides, product=src.profile["name"], release=src.release))
 
     ds = Dataset(str(sources), out=str(ws))
     from . import run as RUN
     RUN.collect(ds)
 
     all_units = load_json(ds.data_dir / "05_units.json")["units"]
-    cm = build_code_map(ds, ws, all_units)
+    store = MAP.Store(ds.base, ds.profile["name"])
+    cm = build_code_map(ds, ws, store)
     D = DOS.build(ds, all_units)
     units, tasks, skipped = all_units, D["tasks"], D["skipped"]
     if only:
@@ -286,11 +320,8 @@ def prepare(dataset: str, ws: Path, only: Optional[List[str]] = None, force: boo
     save_text(work / "release.md", release_md(ds, units, list(tasks), skipped, D, load_json(ds.data_dir / "07_code_edits.json"),
                                               load_json(ds.data_dir / "05_stale_texts.json"), only or []))
     save_json(ds.data_dir / "skill_tasks.json", {"tasks": [u["id"] for u in units]})
-    dm, dm_meta = stored_doc_map(ds.profile["name"])
-    if dm.is_file():
-        shutil.copy2(dm, work / "doc-map.md")
-        if dm_meta.is_file():
-            shutil.copy2(dm_meta, work / "doc-map.meta.json")
+    prepare_doc_map(ds, work, store)
+    save_json(ds.data_dir / "skill_run.json", {"source": str(src_root), "tasks": only or []})
     (work / "review").mkdir(parents=True, exist_ok=True)
 
     install(ws, ds)
@@ -301,13 +332,16 @@ def prepare(dataset: str, ws: Path, only: Optional[List[str]] = None, force: boo
 def install(ws: Path, ds: Dataset) -> None:
     """Пакет для скриптов, навыки, агенты и настройки доступа. При продолжении работы в папке обновляются из проекта."""
     tools, claude = ws / "tools", ws / ".claude"
-    for d in (tools / "pipeline", tools / "knowledge", claude / "skills", claude / "agents"):
+    for d in (tools / "pipeline", tools / "knowledge", ws / "skills", claude / "skills", claude / "agents"):
         shutil.rmtree(d, ignore_errors=True)
     shutil.copytree(ROOT / "pipeline", tools / "pipeline", ignore=shutil.ignore_patterns("__pycache__"))
-    shutil.copytree(ROOT / "knowledge", tools / "knowledge", ignore=shutil.ignore_patterns("repos"))
+    shutil.copytree(ROOT / "knowledge", tools / "knowledge",
+                    ignore=shutil.ignore_patterns("repos", "maps", "*.doc-map.*"))
     for skill in sorted(SKILLS_DIR.iterdir()):
         if (skill / "SKILL.md").is_file():
-            shutil.copytree(skill, claude / "skills" / skill.name, ignore=shutil.ignore_patterns("__pycache__", "agents"))
+            shared = ws / "skills" / skill.name
+            shutil.copytree(skill, shared, ignore=shutil.ignore_patterns("__pycache__", "agents"))
+            shutil.copytree(shared, claude / "skills" / skill.name)
         for agent in sorted((skill / "agents").glob("*.md")) if (skill / "agents").is_dir() else []:
             (claude / "agents").mkdir(parents=True, exist_ok=True)
             shutil.copy2(agent, claude / "agents" / agent.name)
@@ -330,25 +364,25 @@ PROMPTS = {
                      "сверь work/log.md со списком задач, доделай оставшиеся шаги и итоговый отчет work/report.md.",
     "map-fix": "Исправь разметку кода по замечаниям work/code-map/review-{n}.md (навык repo-map): исправь описания или "
                "ответь под замечанием «Не согласен: ...» с доказательством из кода. Затем mapcheck.py code.",
-    "doc-map": "Выполни навык doc-map в этой рабочей папке: построй полную карту документации work/doc-map.md по всем "
-               "страницам руководств, затем запусти mapcheck.py doc и исправь найденное.",
+    "doc-map": "Выполни навык doc-map: прочитай work/doc-map-changes.md и создай или обнови work/doc-map.md. "
+               "Затем запусти mapcheck.py doc и исправь найденное.",
     "doc-map-fix": "Исправь карту документации по замечаниям work/doc-map-review-{n}.md (навык doc-map): исправь карту или "
                    "ответь под замечанием «Не согласен: ...» с доказательством. Затем mapcheck.py doc.",
     "docs": "Подготовь документацию релиза в этой рабочей папке навыком release-docs: выполни все шаги навыка до итогового "
-            "отчета work/report.md. Карты кода и документации уже построены и проверены.",
+            "отчета work/report.md. Статус карт и замечания к ним смотри в work/ и сверяй выводы с исходниками.",
     "docs-fix": "Исправь правки документации по замечаниям work/review/round-{n}.md (навык release-docs): английские и русские "
                 "страницы, release notes через rn.py, журнал work/log.md и отчет work/report.md. Если не согласен, ответь под "
                 "замечанием «Не согласен: ...» с доказательством. Затем check.py.",
 }
 REVIEWS = {
     "map": ("map-reviewer", "work/code-map/review-{n}.md",
-            "Раунд {n} проверки разметки кода по .claude/skills/repo-map/references/verify.md. Замечания запиши в "
+            "Раунд {n} проверки разметки кода по skills/repo-map/references/verify.md. Замечания запиши в "
             "work/code-map/review-{n}.md, последней строкой «Замечаний: N»."),
     "doc-map": ("map-reviewer", "work/doc-map-review-{n}.md",
-                "Раунд {n} проверки карты документации work/doc-map.md по .claude/skills/doc-map/references/verify.md. "
+                "Раунд {n} проверки карты документации work/doc-map.md по skills/doc-map/references/verify.md. "
                 "Замечания запиши в work/doc-map-review-{n}.md, последней строкой «Замечаний: N»."),
     "docs": ("doc-reviewer", "work/review/round-{n}.md",
-             "Раунд {n} проверки правок документации релиза по .claude/skills/release-docs/references/review.md. "
+             "Раунд {n} проверки правок документации релиза по skills/release-docs/references/review.md. "
              "Раунд 1: все задачи из work/log.md. Раунд 2 и следующие: задачи с замечаниями раунда {prev} "
              "(work/review/round-{prev}.md, исправлены ли, обоснован ли ответ «Не согласен») и страницы, измененные после "
              "него. Замечания запиши в work/review/round-{n}.md по задачам, последней строкой «Замечаний: N»."),
@@ -359,6 +393,12 @@ ISSUES_RE = re.compile(r"Замечаний:\s*(\d+)")
 def count_issues(path: Path) -> Optional[int]:
     found = ISSUES_RE.findall(read_text(path) or "")
     return int(found[-1]) if found else None
+
+
+def maps_pass_checks(ws: Path, kind: str) -> bool:
+    script = SKILLS_DIR / MAIN_SKILL / "scripts" / "mapcheck.py"
+    result = subprocess.run([sys.executable, str(script), kind], cwd=ws, stdout=subprocess.DEVNULL)
+    return result.returncode == 0
 
 
 def audit(ws: Path, session: Path) -> Dict[str, Any]:
@@ -460,23 +500,29 @@ class Runner:
         work = self.ws / "work"
         meta_path = work / "code-map" / "meta.json"
         meta = load_json(meta_path)
-        if any(s != "kept" for s in meta["states"].values()) or not meta.get("stored_version"):
-            self.session("map", PROMPTS["map"])
-            for k in range(1, 4):                       # проверка начинается только с полной разметки
-                left = CM.undescribed(work / "code-map")
-                if not left:
-                    break
-                log(f"разметка кода: без описания {len(left)}")
-                self.session(f"map-continue-{k}", PROMPTS["map-continue"].format(n=len(left)))
+        code_ready = maps_pass_checks(self.ws, "code")
+        if not meta.get("verified") or not code_ready:
+            if not (meta.get("review_all") and code_ready):
+                self.session("map", PROMPTS["map"])
+                for k in range(1, 4):
+                    left = CM.undescribed(work / "code-map")
+                    if not left:
+                        break
+                    log(f"разметка кода: без описания {len(left)}")
+                    self.session(f"map-continue-{k}", PROMPTS["map-continue"].format(n=len(left)))
             meta = load_json(meta_path)
-            meta["verified"] = self.rounds("map")
+            meta["verified"] = self.rounds("map") and maps_pass_checks(self.ws, "code")
             meta["rounds"] = self.state.get("rounds", {}).get("map", {})
             save_json(meta_path, meta)
         dm_meta = load_json(work / "doc-map.meta.json") if (work / "doc-map.meta.json").is_file() else {}
-        if not dm_meta.get("verified"):
-            self.session("doc-map", PROMPTS["doc-map"])
+        doc_ready = maps_pass_checks(self.ws, "doc")
+        if not dm_meta.get("verified") or not doc_ready:
+            if not (dm_meta.get("review_all") and doc_ready):
+                self.session("doc-map", PROMPTS["doc-map"])
             ok = self.rounds("doc-map")
-            save_json(work / "doc-map.meta.json", {"verified": ok, "rounds": self.state.get("rounds", {}).get("doc-map", {})})
+            ok = ok and maps_pass_checks(self.ws, "doc")
+            dm_meta.update(verified=ok, rounds=self.state.get("rounds", {}).get("doc-map", {}))
+            save_json(work / "doc-map.meta.json", dm_meta)
         self.session("docs", PROMPTS["docs"])
         for k in range(1, 3):
             if (work / "report.md").is_file():
@@ -497,24 +543,36 @@ class Runner:
                 "rounds": self.state.get("rounds", {}), "stages": list(self.state["sessions"])}
 
 
+def review_passed(directory: Path, stem: str) -> bool:
+    reviews = [(int(p.stem.rsplit("-", 1)[1]), p) for p in directory.glob(f"{stem}-*.md")
+               if p.stem.rsplit("-", 1)[1].isdigit()]
+    return bool(reviews) and count_issues(max(reviews)[1]) == 0
+
+
 def save_maps(ws: Path, ds: Dataset) -> List[str]:
-    """Проверенная без замечаний разметка сохраняется в базу знаний проекта для следующих релизов."""
+    """Публикует проверенные карты этого продукта и версий из рабочей папки."""
     saved = []
-    meta = load_json(ws / "work" / "code-map" / "meta.json")
-    if meta.get("verified"):
-        dst = stored_code_map(meta["repo"], meta["app"])
-        shutil.rmtree(dst, ignore_errors=True)
-        dst.mkdir(parents=True)
-        shutil.copy2(ws / "work" / "code-map" / "README.md", dst / "README.md")
-        shutil.copytree(ws / "work" / "code-map" / "modules", dst / "modules")
-        save_json(dst / "meta.json", {k: meta[k] for k in ("repo", "app", "version", "rounds")})
-        saved.append(str(dst))
-    dm_meta = load_json(ws / "work" / "doc-map.meta.json") if (ws / "work" / "doc-map.meta.json").is_file() else {}
-    if dm_meta.get("verified") and (ws / "work" / "doc-map.md").is_file():
-        md, mj = stored_doc_map(ds.profile["name"])
-        shutil.copy2(ws / "work" / "doc-map.md", md)
-        save_json(mj, dict(dm_meta, docs_version=ds.versions.get("docs_base_version")))
-        saved.append(str(md))
+    work = ws / "work"
+    code = work / "code-map"
+    product = ds.profile["name"]
+    store = MAP.Store(ds.base, product)
+    meta = load_json(code / "meta.json")
+    if (meta.get("product") == product and meta["version"] == ds.versions["ui_new"]
+            and (meta.get("verified") or review_passed(code, "review")) and maps_pass_checks(ws, "code")):
+        overview = CM.read_desc(read_text(code / "README.md"))
+        descriptions = {name: CM.read_desc(read_text(code / "modules" / f"{CM.slug(name)}.md"))
+                        for name in meta["inventory"]}
+        if overview and all(descriptions.values()):
+            entry = {k: meta[k] for k in ("repo", "app", "inventory")}
+            saved.append(str(store.save("code", meta["version"], dict(entry, overview=overview, descriptions=descriptions))))
+    dm_meta = load_json(work / "doc-map.meta.json") if (work / "doc-map.meta.json").is_file() else {}
+    version = ds.versions.get("docs_base_version") or "unknown"
+    doc_text = read_text(work / "doc-map.md")
+    if (dm_meta.get("product") == product and dm_meta["version"] == version and doc_text
+            and (dm_meta.get("verified") or review_passed(work, "doc-map-review"))
+            and maps_pass_checks(ws, "doc")):
+        entry = {k: dm_meta[k] for k in ("guides", "inventory")}
+        saved.append(str(store.save("docs", version, dict(entry, text=doc_text))))
     return saved
 
 
@@ -532,13 +590,32 @@ def cmd_skill(dataset: Optional[str], args) -> None:
         raise DatasetError("укажите рабочую папку: --out <папка>")
     ws = Path(args.out).expanduser().resolve()
     only = [x.strip() for x in (args.tasks or "").split(",") if x.strip()]
+    if args.save_maps:
+        if not (ws / "work" / "code-map" / "meta.json").is_file():
+            raise DatasetError("для сохранения карт укажите подготовленную рабочую папку")
+        saved = save_maps(ws, Dataset(str(ws / "sources"), out=str(ws)))
+        if not saved:
+            raise DatasetError("в рабочей папке нет проверенных карт для сохранения")
+        for path in saved:
+            log(f"разметка сохранена: {path}")
+        return
     if (ws / "work" / "tasks.md").is_file() and (ws / "tools" / "pipeline").is_dir() and not args.force:
+        ds = Dataset(str(ws / "sources"), out=str(ws))
+        run_meta = ds.data_dir / "skill_run.json"
+        selection = load_json(run_meta) if run_meta.is_file() else {"tasks": only}
+        source = (Path(dataset) if Path(dataset).is_dir() else ds.base / P.INPUT_DIR / dataset) if dataset else None
+        if ((args.product and args.product != ds.profile["name"]) or (args.release and args.release != ds.release)
+                or (source and selection.get("source") and str(source.resolve()) != selection["source"])
+                or (args.tasks is not None and only != selection["tasks"])):
+            raise DatasetError("рабочая папка подготовлена для другого набора, продукта, релиза или списка задач; "
+                               "укажите новую папку --out")
+        only = selection["tasks"]
         log(f"рабочая папка уже подготовлена, навыки и скрипты обновлены: {ws}")
-        install(ws, Dataset(str(ws / "sources"), out=str(ws)))
+        install(ws, ds)
     else:
-        prepare(dataset, ws, only, force=args.force)
+        prepare(dataset, ws, only, force=args.force, product=args.product, release=args.release)
     if args.prepare_only:
-        log(f"откройте {ws} в Claude Code и попросите подготовить документацию релиза навыком release-docs")
+        log(f"откройте {ws} в агенте и попросите подготовить релиз по skills/release-docs/SKILL.md")
         return
     runner = Runner(ws, args.model, only)
     try:

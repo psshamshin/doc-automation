@@ -1,47 +1,93 @@
-"""Подписи интерфейса новой версии: английская подпись -> русские варианты по тем же ключам локализации.
-
-    terms.py "Alarm"            подписи, содержащие слово (без учета регистра)
-    terms.py --exact "Delete"   только точное совпадение
-    terms.py --ru "Тревога"     поиск по русской подписи
-
-Первым идет русский вариант, который чаще встречается в русской документации.
-"""
-
+"""Поиск подписей интерфейса новой версии и терминов старого руководства."""
 from __future__ import annotations
 
-import sys
+import argparse
+from collections import defaultdict
+from pathlib import Path
+import re
 
 import _ws
 
 
-def main(argv):
-    exact, ru = "--exact" in argv, "--ru" in argv
-    words = [a for a in argv if not a.startswith("--")]
-    if not words:
-        sys.exit(__doc__)
-    ds = _ws.dataset()
-    from pipeline import dossier as DOS
-    from pipeline.common import load_json
-    rows = load_json(ds.data_dir / "03_i18n_rows.json")
-    new = DOS.i18n_index(rows["new"], ds.rules["i18n"]["doc_lang_of_locale"])
-    ru_docs = "\n".join(p.read_text(encoding="utf-8", errors="replace") for p in (ds.result_dir / "MD_rus" / "docs").rglob("*.md"))
-    pairs = DOS.term_pairs(new, ru_docs)
-    q = " ".join(words).casefold()
-    hits = []
-    for en, rus in pairs.items():
-        if en.startswith("$t(") or rus[0].startswith("$t("):
+def locale_file(file, locale):
+    """Общий идентификатор файла для деревьев translations/en и translations/ru."""
+    parts = file.split("/")
+    for i in range(1, len(parts) - 1):
+        if parts[i - 1] in {"i18n", "locale", "locales", "translations"} and parts[i] == locale:
+            return "/".join(parts[:i] + parts[i + 1:])
+    return file
+
+
+def ui_labels(rows, locmap, matches, lang, file_filter):
+    groups = defaultdict(lambda: defaultdict(set))
+    for row in rows:
+        file = row["file"]
+        language = locmap.get(row["locale"])
+        value = row["value"].strip()
+        if language in {"eng", "rus"} and value and not value.startswith("$t("):
+            groups[(locale_file(file, row["locale"]), row["key"])][language].add((value, file))
+    for (_, key), pair in sorted(groups.items()):
+        if not any(file_filter in file for rows in pair.values() for _, file in rows):
             continue
-        hay = [r.casefold() for r in rus] if ru else [en.casefold()]
-        if any((h == q) if exact else (q in h) for h in hay):
-            hits.append((en, rus))
-    hits.sort(key=lambda x: (len(x[0]), x[0]))
-    for en, rus in hits[:40]:
-        print(f"{en} -> {' | '.join(rus)}")
+        if not any(matches(value) for value, _ in pair[lang]):
+            continue
+        en = " | ".join(f"{value} [{file}#{key}]" for value, file in sorted(pair["eng"]))
+        ru = " | ".join(f"{value} [{file}#{key}]" for value, file in sorted(pair["rus"]))
+        yield f"{en or '(EN не найден)'} -> {ru or '(RU не найден)'}"
+
+
+def glossary_labels(root, matches, file_filter):
+    for path in sorted(root.rglob("*.md")):
+        rel = path.relative_to(root).as_posix()
+        if file_filter not in rel:
+            continue
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        heading = next((line for line in lines if line.startswith("# ")), "")
+        if not re.search(r"glossary|глоссар|термины и определения|список терминов", rel + " " + heading, re.I):
+            continue
+        for number, line in enumerate(lines, 1):
+            if not line.lstrip().startswith("|"):
+                continue
+            cells = re.split(r"(?<!\\)\|", line.strip().strip("|"), maxsplit=1)
+            if len(cells) != 2:
+                continue
+            term, description = (cell.strip() for cell in cells)
+            term = term.strip("*` ")
+            if term and any(x.isalnum() for x in term) and term.casefold() not in {"term", "термин"} and matches(term):
+                yield f"{rel}:{number}: {term} - {description}"
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("text", nargs="+")
+    parser.add_argument("--exact", action="store_true", help="совпадение целиком, без учета регистра")
+    parser.add_argument("--ru", action="store_true", help="искать по русской версии")
+    parser.add_argument("--glossary", action="store_true", help="искать термин в документации прошлого релиза")
+    parser.add_argument("--file", default="", help="часть пути к файлу или модулю")
+    args = parser.parse_args(argv)
+    lang = "rus" if args.ru else "eng"
+    query = " ".join(args.text).casefold()
+
+    def matches(value):
+        return value.casefold() == query if args.exact else query in value.casefold()
+
+    ds = _ws.dataset()
+    from pipeline import docs, product
+    from pipeline.common import load_json
+
+    if args.glossary:
+        root = docs.docs_root(ds.slot(product.SLOT_DOCS_OLD), lang)
+        hits = list(glossary_labels(root, matches, args.file))
+    else:
+        rows = load_json(ds.data_dir / "03_i18n_rows.json")
+        hits = list(ui_labels(rows["new"], ds.rules["i18n"]["doc_lang_of_locale"], matches, lang, args.file))
+    for line in hits[:40]:
+        print(line)
     if len(hits) > 40:
         print(f"... и еще {len(hits) - 40}: уточните запрос")
     if not hits:
-        print("не найдено; поищите в файлах локализации sources/ (grep -rn)")
+        print("Не найдено. Уточните подпись, термин или путь к файлу.")
 
 
 if __name__ == "__main__":
-    main(sys.argv[1:])
+    main()

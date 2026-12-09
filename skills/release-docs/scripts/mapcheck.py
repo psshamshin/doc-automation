@@ -32,12 +32,10 @@ def code(ws, ds):
     for name, state in meta["states"].items():
         card = root / "modules" / f"{CM.slug(name)}.md"
         text = card.read_text(encoding="utf-8") if card.is_file() else ""
-        if CM.DESC_START not in text:
+        if CM.DESC_START not in text or CM.DESC_END not in text:
             problems.append(f"{name}: нет блока описания")
             continue
         raw = text.split(CM.DESC_START, 1)[1].split(CM.DESC_END, 1)[0].strip()
-        if state == "kept":
-            continue
         if raw in ("", CM.TODO) or CM.CHANGED_NOTE in raw:
             problems.append(f"{name}: описание не {'написано' if state == 'new' else 'обновлено'}")
             continue
@@ -54,25 +52,21 @@ def code(ws, ds):
     if features in ("", CM.TODO):
         problems.append("README.md: блок «Функции продукта» не написан")
     todo = sum(1 for s in meta["states"].values() if s != "kept")
-    return root / "check.md", ["# Проверка разметки кода", "", f"Описано {done} из {todo} модулей к разметке.", "",
-                               "## Замечания", ""] + ([f"- {x}" for x in problems] or ["Нет."])
+    return root / "check.md", ["# Проверка разметки кода", "", f"Проверено описаний: {done} из {len(meta['states'])}. "
+                               f"Модулей к разметке: {todo}.", "", "## Замечания", ""] + (
+                               [f"- {x}" for x in problems] or ["Нет."]), not problems
 
 
 def doc(ws, ds):
+    from pipeline import mapstore
+
     dm = ws / "work" / "doc-map.md"
     if not dm.is_file():
-        return ws / "work" / "doc-map-check.md", ["# Проверка карты документации", "", "Карты нет: work/doc-map.md."]
+        return ws / "work" / "doc-map-check.md", ["# Проверка карты документации", "", "Карты нет: work/doc-map.md."], False
     text = dm.read_text(encoding="utf-8")
-    docs = ws / "result" / "MD_eng" / "docs"
-    pages = sorted(p.relative_to(docs).as_posix() for d in list(ds.profile["guide_dirs"]) + ["includes"]
-                   for p in (docs / d).rglob("*.md")) if docs.is_dir() else []
-    problems = [f"страница не упомянута: {p}" for p in pages if p not in text]
-    for p in sorted(set(re.findall(r"`([\w./-]+\.md)`", text))):
-        if not (docs / p).is_file() and p not in ("index.md",) and "/" in p:
-            problems.append(f"упомянута несуществующая страница: {p}")
+    problems = mapstore.doc_problems(text, mapstore.doc_inventory(ds), ds.profile["guide_dirs"])
     return ws / "work" / "doc-map-check.md", ["# Проверка карты документации", "",
-                                              f"Страниц руководств и подключаемых файлов: {len(pages)}.", "",
-                                              "## Замечания", ""] + ([f"- {x}" for x in problems] or ["Нет."])
+                                              "## Замечания", ""] + ([f"- {x}" for x in problems] or ["Нет."]), not problems
 
 
 def main(argv):
@@ -80,10 +74,11 @@ def main(argv):
         sys.exit(__doc__)
     ws = _ws.root()
     ds = _ws.dataset()
-    out, lines = (code if argv[0] == "code" else doc)(ws, ds)
+    out, lines, passed = (code if argv[0] == "code" else doc)(ws, ds)
     out.write_text("\n".join(lines) + "\n", encoding="utf-8")
     print("\n".join(lines))
+    return 0 if passed else 1
 
 
 if __name__ == "__main__":
-    main(sys.argv[1:])
+    sys.exit(main(sys.argv[1:]))

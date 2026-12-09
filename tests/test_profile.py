@@ -6,7 +6,7 @@ from pathlib import Path
 
 from pipeline import profile as PROF
 from pipeline import releases as R
-from tests.helpers import ROOT
+from tests.helpers import DEMO, ROOT
 
 
 def docs(root: Path, text: str) -> Path:
@@ -33,6 +33,15 @@ class ChooseTest(unittest.TestCase):
         self.assertEqual(r["product"]["jira_point_tag"], "point3")
         self.assertIn("apps/point", r["product"]["other_app_dirs"])
         self.assertEqual(PROF.rules_for(ROOT)["attribution"]["app_dir"], "apps/point")
+
+    def test_reference_docs_do_not_choose_the_product(self):
+        with tempfile.TemporaryDirectory() as t:
+            later = docs(Path(t), "SECURE_UI_TAG")
+            notes = later / "docs/src/MD_rus/docs/release-notes"
+            notes.mkdir()
+            (notes / "020.md").write_text("# [0.2.0]\n")
+            base = DEMO / "docs-previous-release"
+            self.assertEqual(PROF.choose(ROOT, {}, [base, later])["name"], "point2")
 
     def test_every_profile_has_the_required_fields(self):
         need = {"name", "title", "short", "detect_in_docs", "app_dir", "entry_dirs", "app_translations_dir", "ui_component",

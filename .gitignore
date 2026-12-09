@@ -17,3 +17,8 @@ __pycache__/
 # документация техписа для сравнения: отдельно от входных данных
 /reference/*
 !/reference/README.md
+
+# Проверенные карты продуктов строятся из внутренних материалов и передаются отдельно.
+/knowledge/maps/
+/knowledge/repos/
+/knowledge/products/*.doc-map.*

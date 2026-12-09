@@ -5,8 +5,14 @@ import shutil
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
+from pipeline import codemap as CM
+from pipeline import mapstore as MAP
 from pipeline import skillrun as SR
+from pipeline.common import load_json, save_json
+from pipeline.layout import Dataset, DatasetError
+from tests.helpers import ROOT, Workdir
 
 
 class DenyRulesTest(unittest.TestCase):
@@ -119,6 +125,129 @@ class RoundsTest(unittest.TestCase):
         self.assertEqual(SR.count_issues(tmp / "work/code-map/review-1.md"), 3)
         self.assertIsNone(SR.count_issues(tmp / "missing.md"))
         shutil.rmtree(tmp)
+
+
+class ProductMapsTest(Workdir):
+    def setUp(self):
+        super().setUp()
+        self.project = self.tmp / "project"
+        shutil.copytree(ROOT / "knowledge", self.project / "knowledge", ignore=shutil.ignore_patterns("maps"))
+        factory = patch.object(SR, "Dataset", side_effect=lambda *a, **kw: Dataset(*a, **kw, project_root=self.project))
+        factory.start()
+        self.addCleanup(factory.stop)
+
+    def approve_fixture_maps(self, work, doc_meta):
+        code = work / "code-map"
+        for path in [code / "README.md", *(code / "modules").glob("*.md")]:
+            before = path.read_text()
+            path.write_text(before.replace(CM.TODO, "**Назначение:** Пример."))
+        pages = ["`./" + p[4:] + "`" for p in doc_meta["inventory"] if p.startswith("eng/")]
+        (work / "doc-map.md").write_text("\n".join(pages))
+        (code / "review-1.md").write_text("Замечаний: 0")
+        (work / "doc-map-review-1.md").write_text("Замечаний: 0")
+
+    def test_preparation_reuses_maps_and_picks_up_unattributed_changes(self):
+        first = SR.prepare(str(self.data), self.out, release="0.2.0")
+        work = self.out / "work"
+        meta = work / "code-map" / "meta.json"
+        doc_meta = work / "doc-map.meta.json"
+        self.assertEqual(first.overrides["product"], "point2")
+        self.assertEqual(first.overrides["release"], "0.2.0")
+        self.assertEqual(SR.save_maps(self.out, first), [])
+        self.approve_fixture_maps(work, load_json(doc_meta))
+        self.assertEqual(len(SR.save_maps(self.out, first)), 2)
+
+        repeat = self.tmp / "repeat"
+        SR.prepare(str(self.data), repeat)
+        self.assertTrue(load_json(repeat / meta.relative_to(self.out))["verified"])
+        self.assertTrue(load_json(repeat / doc_meta.relative_to(self.out))["verified"])
+
+        code_root = self.data / "source-code-new"
+        package = code_root / "apps" / "point" / "package.json"
+        save_json(package, dict(load_json(package), version="0.11.0"))
+        changed_file = code_root / "apps" / "point" / "src" / "app" / "navigation" / "Navbar.tsx"
+        changed_file.write_text(changed_file.read_text() + "\n// source change independent of Jira\n")
+        docs = first.slot("docs-previous-release").relative_to((self.out / "sources").resolve())
+        index = self.data / docs / "docs" / "src" / "MD_eng" / "docs" / "index.md"
+        index.write_text(index.read_text() + "\nNew section.\n")
+        next_out = self.tmp / "next"
+        next_ds = SR.prepare(str(self.data), next_out, release="0.3.0")
+        state = load_json(next_out / meta.relative_to(self.out))
+        self.assertEqual(state["stored_version"], "0.10.0")
+        self.assertIn("changed", state["states"].values())
+        self.assertIn("kept", state["states"].values())
+        self.assertFalse(load_json(next_out / doc_meta.relative_to(self.out))["verified"])
+        self.assertIn("eng/index.md", (next_out / "work/doc-map-changes.md").read_text())
+        self.assertEqual(SR.save_maps(next_out, next_ds), [])
+
+    def test_maps_are_scoped_to_product_and_never_reuse_newer_versions(self):
+        first = MAP.Store(self.project, "point2")
+        other = MAP.Store(self.project, "storefront")
+        for store, version, marker in ((first, "1.1.0", "point old"), (first, "1.3.0", "point new"),
+                                       (other, "1.1.0", "storefront")):
+            store.save("docs", version, {"text": marker, "guides": ["user-manual"]})
+        self.assertEqual(first.find("docs", "1.2.0", guides=["user-manual"])["text"], "point old")
+        self.assertEqual(other.find("docs", "1.2.0", guides=["user-manual"])["text"], "storefront")
+        self.assertIsNone(other.find("docs", "1.0.0", guides=["user-manual"]))
+        self.assertIsNone(other.find("docs", "1.2.0", guides=["operator-manual"]))
+
+    def test_standard_preparation_automatically_selects_a_new_product(self):
+        profiles = self.project / "knowledge/products"
+        profile = load_json(profiles / "point2.json")
+        profile.update(title="Storefront", short="Storefront", detect_in_docs="SHOP_UI_VERSION",
+                       app_dir="apps/storefront", entry_dirs=["apps/storefront/src"],
+                       app_translations_dir="apps/storefront/src/app/translations", ui_component="storefront-ui")
+        save_json(profiles / "storefront.json", profile)
+        for snapshot in ("source-code-old", "source-code-new"):
+            apps = self.data / snapshot / "apps"
+            (apps / "point").rename(apps / "storefront")
+        for notes in self.data.glob("docs-*/**/release-notes/*.md"):
+            notes.write_text(notes.read_text().replace("point-ui", "storefront-ui"))
+        shutil.copytree(ROOT / "pipeline", self.project / "pipeline", ignore=shutil.ignore_patterns("__pycache__"))
+
+        with patch.object(SR, "ROOT", self.project):
+            ds = SR.prepare(str(self.data), self.out)
+        code = load_json(self.out / "work/code-map/meta.json")
+        self.assertEqual((ds.profile["name"], ds.release), ("storefront", "0.2.0"))
+        self.assertEqual((code["product"], code["app"], code["version"]), ("storefront", "apps/storefront", "0.10.0"))
+        self.assertFalse((self.out / "sources/docs-reference").exists())
+        self.assertTrue((self.out / "tools/knowledge/products/storefront.json").is_file())
+
+    def test_workspace_cannot_be_resumed_as_another_release(self):
+        from types import SimpleNamespace
+
+        SR.prepare(str(self.data), self.out, release="0.2.0")
+        args = SimpleNamespace(out=str(self.out), tasks=None, save_maps=False, prepare_only=True,
+                               force=False, product=None, release="0.3.0")
+        with self.assertRaisesRegex(DatasetError, "рабочая папка подготовлена для другого"):
+            SR.cmd_skill(str(self.data), args)
+
+    def test_portable_workspace_reuses_drafts_without_publishing_them(self):
+        ds = SR.prepare(str(self.data), self.out, release="0.2.0")
+        code_meta = self.out / "work/code-map/meta.json"
+        meta = load_json(code_meta)
+        store = MAP.Store(self.project, ds.profile["name"])
+        descriptions = {name: "**Назначение:** Черновое описание." for name in meta["inventory"]}
+        store.save("code-draft", meta["version"], {**meta, "overview": "Черновой обзор.", "descriptions": descriptions})
+        draft = store.root / "docs-draft/0.1.0.md"
+        draft.parent.mkdir()
+        draft.write_text("Черновик карты.\n")
+
+        repeat = self.tmp / "draft"
+        prepared = SR.prepare(str(self.data), repeat, release="0.2.0")
+        code = load_json(repeat / code_meta.relative_to(self.out))
+        self.assertTrue(code["review_all"])
+        self.assertFalse(code["verified"])
+        self.assertTrue(all(state == "kept" for state in code["states"].values()))
+        self.assertEqual((repeat / "work/doc-map.md").read_text(), draft.read_text())
+        self.assertEqual(SR.save_maps(repeat, prepared), [])
+
+        guide = repeat / "skills/release-docs/SKILL.md"
+        self.assertTrue(guide.is_file())
+        self.assertIn("skills/release-docs/SKILL.md", (repeat / "AGENTS.md").read_text())
+        self.assertNotIn(".claude/", guide.read_text())
+        self.assertTrue(SR.maps_pass_checks(repeat, "code"))
+        self.assertFalse(SR.maps_pass_checks(repeat, "doc"))
 
 
 if __name__ == "__main__":

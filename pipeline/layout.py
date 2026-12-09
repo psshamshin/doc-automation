@@ -95,7 +95,7 @@ def find_roots(d: Path) -> Dict[str, List[Path]]:
 
 class Dataset:
     def __init__(self, name_or_path: Optional[str] = None, out: Optional[str] = None, release: Optional[str] = None,
-                 project_root: Path = ROOT):
+                 project_root: Path = ROOT, product: Optional[str] = None):
         self.base = project_root
         inbox = self.base / P.INPUT_DIR
         if name_or_path is None:
@@ -110,9 +110,11 @@ class Dataset:
         self.unpacked = unpack_archives(self.dir)
         ov = self.dir / P.DATASET_FILE
         self.overrides: Dict[str, Any] = load_json(ov) if ov.is_file() else {}
+        if product:
+            self.overrides["product"] = product
         self._roots = find_roots(self.dir)
         try:
-            self.profile: Dict[str, Any] = PROF.choose(self.base, self.overrides, self._roots["docs"])
+            self.profile: Dict[str, Any] = PROF.choose(self.base, self.overrides, self._roots["docs"], self._roots["code"])
         except PROF.ProfileError as e:
             raise DatasetError(str(e))
         self.rules: Dict[str, Any] = PROF.apply(load_json(self.base / P.RULES_FILE), self.profile)

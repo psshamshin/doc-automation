@@ -1,13 +1,15 @@
 # AGENTS.md - doc-automation
 
 Проект готовит правки документации веб-продуктов VisionLabs (RU и EN) и release notes по изменениям кода и задачам.
-Основной способ: навык агента `skills/release-docs` и рабочая папка (`pipeline/skillrun.py`). Описание: `README.md`.
+Основной способ: навык агента `skills/release-docs` и рабочая папка (`pipeline/skillrun.py`). Запуск для разных
+агентов и оценка полного теста описаны в `docs/WORKFLOW.md`.
 Правила сбора и подсказок агенту: `docs/RULES.md`.
 
 ## Разработка
 
 - Python 3.9+, без сторонних пакетов. Тесты: `python3 -m unittest discover -s tests`.
-- Постоянные имена папок и компонентов: `pipeline/product.py`. Настроек релиза нет: версии читаются из данных.
+- Общие имена папок: `pipeline/product.py`. Профили продуктов в `knowledge/products/`, проверенные карты в
+  `knowledge/maps/`. Версии читаются из данных, их можно уточнить в `dataset.json`.
 - Правило сбора меняется в `knowledge/rules.json` или `pipeline/units.py` и описывается в `docs/RULES.md` (только
   действующее состояние, без истории). У каждого правила есть тест.
 - В git не попадают `input/`, `output/`, `reference/`. В тестах только придуманные данные из `tests/data/`.

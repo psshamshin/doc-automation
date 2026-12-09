@@ -90,16 +90,18 @@ class CodeMapTest(unittest.TestCase):
             card = out1 / "modules" / f"{CM.slug(name)}.md"
             card.write_text(card.read_text().replace(CM.TODO, f"**Назначение:** {name}"))
         out2 = self.tmp / "map2"
-        st2 = CM.write_map(self.cm, out2, "Shop", dict(meta, version="1.1"), out1, {"apps/shop/src/widgets/navbar"})
+        stored = {"descriptions": {name: f"**Назначение:** {name}" for name in self.cm["modules"]}}
+        changed = {"apps/shop/src/widgets/navbar", "apps/shop/src/pages/info"}
+        st2 = CM.write_map(self.cm, out2, "Shop", dict(meta, version="1.1"), stored, changed)
         self.assertEqual(st2["apps/shop/src/widgets/navbar"], "changed")
         self.assertEqual(st2["packages/pages/orders"], "kept")
-        self.assertEqual(st2["apps/shop/src/pages/info"], "changed")             # новый модуль сверяется заново
+        self.assertEqual(st2["apps/shop/src/pages/info"], "changed")
         nav = (out2 / "modules" / f"{CM.slug('apps/shop/src/widgets/navbar')}.md").read_text()
         self.assertIn(CM.CHANGED_NOTE, nav)
         self.assertIn("apps/shop/src/widgets/navbar", CM.undescribed(out2))           # пометка не снята: не обновлено
         self.assertNotIn("packages/pages/orders", CM.undescribed(out2))
         self.assertEqual(CM.read_desc(nav), "**Назначение:** apps/shop/src/widgets/navbar")
-        self.assertIn("Обновить (изменились в релизе): 3", (out2 / "status.md").read_text())
+        self.assertIn("Обновить (изменились в релизе): 2", (out2 / "status.md").read_text())
         self.assertEqual(json.loads((out2 / "meta.json").read_text())["kinds"]["packages/pages/orders"], "feature")
 
     def test_task_section_links_cards_and_repo_id(self):

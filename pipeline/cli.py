@@ -68,7 +68,7 @@ def dataset_for(args) -> Dataset:
     out = Path(args.out).expanduser() if args.out else None
     if not args.dataset and out and (out / "sources").is_dir() and (out / "work").is_dir():
         return Dataset(str(out / "sources"), out=str(out))
-    return Dataset(args.dataset, out=args.out, release=args.release)
+    return Dataset(args.dataset, out=args.out, release=args.release, product=args.product)
 
 
 def main(argv: Optional[List[str]] = None) -> None:
@@ -78,9 +78,11 @@ def main(argv: Optional[List[str]] = None) -> None:
     ap.add_argument("dataset", nargs="?", help="папка с данными (для compare по рабочей папке не нужна)")
     ap.add_argument("--out", help="рабочая папка")
     ap.add_argument("--release", help="версия нового релиза, если она не определилась сама")
+    ap.add_argument("--product", help="имя профиля продукта из knowledge/products")
     ap.add_argument("--force", action="store_true", help="skill: подготовить рабочую папку заново (стирает ее содержимое)")
     ap.add_argument("--tasks", help="skill: только эти задачи через запятую (пробный прогон)")
     ap.add_argument("--prepare-only", action="store_true", help="skill: только подготовить рабочую папку, агента не запускать")
+    ap.add_argument("--save-maps", action="store_true", help="skill: сохранить проверенные карты из готовой рабочей папки")
     ap.add_argument("--model", default="sonnet", help="skill: модель агента (по умолчанию sonnet)")
     ap.add_argument("--reference", help="compare: папка с документацией техписа")
     args = ap.parse_args(argv)

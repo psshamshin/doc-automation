@@ -1,6 +1,6 @@
 """Проверка документации после правок.
 
-    check.py
+    check.py [--coverage]
 
 Пишет work/checks.md и work/screenshots.md и печатает итог:
 - какие страницы изменены относительно прошлого релиза и есть ли та же правка во втором языке;
@@ -14,8 +14,10 @@ from __future__ import annotations
 
 import difflib
 import shutil
+import sys
 
 import _ws
+import page_decisions
 
 
 def changed_pages(old_root, new_root):
@@ -64,6 +66,12 @@ def main():
             if it.get("new"):
                 issues.append(f"{title}: " + ", ".join(f"{k}: {v}" for k, v in it.items() if k != "new"))
     L += ["## Замечания", ""] + ([f"- {x}" for x in issues] or ["Нет."]) + [""]
+    coverage = []
+    if "--coverage" in sys.argv:
+        coverage = page_decisions.problems(ws, new, ch)
+        L += ["## Решения по связанным страницам", ""] + ([f"- {x}" for x in coverage] or [
+            "По всем задачам прогона есть решения. Проверяющий сверяет полноту списка страниц и основания."
+        ]) + [""]
     pages = set().union(*[set(x) for x in ch.values()]) - {p for p in set().union(*[set(x) for x in ch.values()]) if "release-notes" in p}
     names = CHK.name_findings(ds, pages)
     L += ["## Названия интерфейса на измененных страницах", "",
@@ -76,6 +84,8 @@ def main():
     L += [f"Скриншотов к проверке: {len(shots)}, список: work/screenshots.md", ""]
     save_text(ws / "work" / "checks.md", "\n".join(L))
     print("\n".join(L))
+    if coverage:
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

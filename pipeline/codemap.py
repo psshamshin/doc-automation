@@ -444,18 +444,19 @@ def overview_md(cm: Dict[str, Any], title: str, kind: Dict[str, str]) -> str:
     return "\n".join(L).rstrip() + "\n"
 
 
-def write_map(cm: Dict[str, Any], out: Path, title: str, meta: Dict[str, Any], stored: Optional[Path],
+def write_map(cm: Dict[str, Any], out: Path, title: str, meta: Dict[str, Any], stored: Optional[Dict[str, Any]],
               changed: Set[str]) -> Dict[str, Any]:
     """Пишет карту в out: обзор, карточки, состояние. Описания из сохраненной разметки переносятся: для модулей без
     изменений как есть, для измененных с пометкой сверить. Возвращает состояние модулей."""
     kind = kinds(cm)
-    old_features = read_desc(read_text(stored / "README.md")) if stored else None
+    old_features = stored.get("overview") if stored else None
+    descriptions = stored.get("descriptions", {}) if stored else {}
     cm["features_desc"] = old_features
     (out / "modules").mkdir(parents=True, exist_ok=True)
     states: Dict[str, str] = {}
     for name, m in cm["modules"].items():
-        old = read_desc(read_text(stored / "modules" / f"{slug(name)}.md")) if stored else None
-        if old and name not in changed and not m["new"]:
+        old = descriptions.get(name)
+        if old and name not in changed:
             states[name], desc = "kept", old
         elif old:
             states[name], desc = "changed", CHANGED_NOTE + "\n\n" + old
@@ -469,13 +470,19 @@ def write_map(cm: Dict[str, Any], out: Path, title: str, meta: Dict[str, Any], s
          f"Сохраненная разметка: {meta.get('stored_version') or 'нет, репозиторий размечается впервые'}.", "",
          f"- Разметить (новые модули): {sum(1 for s in states.values() if s == 'new')}",
          f"- Обновить (изменились в релизе): {sum(1 for s in states.values() if s == 'changed')}",
-         f"- Без изменений, разметка проверена ранее: {sum(1 for s in states.values() if s == 'kept')}",
+         f"- Перенесены без изменений: {sum(1 for s in states.values() if s == 'kept')}",
          f"- Обзор «Функции продукта»: {'есть' if old_features else 'написать'}", ""]
+    if meta.get("review_all"):
+        L += ["Черновые описания перенесены для этой версии. Смысловой сверке подлежат все карточки и обзор.", ""]
     if todo:
         L += ["## К разметке", "", "| Карточка | Тип | Состояние | Экраны |", "| --- | --- | --- | --- |"]
         for n in sorted(todo, key=lambda x: (kind[x] != "feature", x)):
             L.append(f"| `{card_path(n)}` | {'функц.' if kind[n] == 'feature' else 'служ.'} | "
                      f"{'новый' if states[n] == 'new' else 'изменился'} | {_cell(_screens_text(cm['modules'][n]['screens'], 3))} |")
+    removed = meta.get("changes", {}).get("removed", [])
+    if removed:
+        L += ["", "## Удаленные модули", ""] + [f"- `{name}`" for name in removed]
+        L += ["", "Сверь, остались ли эти функции в обзоре продукта и где они теперь реализованы."]
     (out / "status.md").write_text("\n".join(L).rstrip() + "\n", encoding="utf-8")
     (out / "meta.json").write_text(__import__("json").dumps(dict(meta, states=states, kinds=kind), ensure_ascii=False, indent=1),
                                    encoding="utf-8")
