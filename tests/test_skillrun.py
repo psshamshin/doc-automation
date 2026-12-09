@@ -98,5 +98,28 @@ class AuditTest(unittest.TestCase):
         shutil.rmtree(tmp)
 
 
+class RoundsTest(unittest.TestCase):
+    def test_review_and_fix_until_clean(self):
+        tmp = Path(tempfile.mkdtemp()).resolve()
+        (tmp / "work" / "code-map").mkdir(parents=True)
+        runner = SR.Runner(tmp, "sonnet", [])
+        issues = {1: 3, 2: 0}
+        calls = []
+
+        def session(name, text, agent=None):
+            calls.append((name, agent))
+            if name.startswith("review-map-"):
+                n = int(name.rsplit("-", 1)[1])
+                (tmp / f"work/code-map/review-{n}.md").write_text(f"# Раунд {n}\n\nЗамечаний: {issues[n]}\n")
+            return {}
+        runner.session = session
+        self.assertTrue(runner.rounds("map"))
+        self.assertEqual(calls, [("review-map-1", "map-reviewer"), ("map-fix-1", None), ("review-map-2", "map-reviewer")])
+        self.assertEqual(runner.state["rounds"]["map"], {"1": 3, "2": 0})
+        self.assertEqual(SR.count_issues(tmp / "work/code-map/review-1.md"), 3)
+        self.assertIsNone(SR.count_issues(tmp / "missing.md"))
+        shutil.rmtree(tmp)
+
+
 if __name__ == "__main__":
     unittest.main()
