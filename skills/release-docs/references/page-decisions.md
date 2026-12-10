@@ -10,15 +10,31 @@
     "ids": ["APP-101"],
     "decision": "doc",
     "reason": "В интерфейсе появилась новая операция",
+    "scenario": "restore-archived-item",
+    "facts": [
+      {"id": "restore-action", "statement": "An archived item can be restored to the active list.",
+       "source": "sources/frontend/src/actions.ts:40-57",
+       "product_source": "sources/frontend/src/app/routes.ts:20-28"}
+    ],
     "pages": [
-      {"path": "user-manual/100_Task.md", "status": "updated", "reason": "Добавлена операция восстановления", "source": "src/actions.ts:40-57", "proposal": "After selecting an archived item, click Restore to return it to the active list."},
-      {"path": "user-manual/030_Overview.md", "status": "unchanged", "reason": "На странице перечислены разделы, новый раздел не появился", "source": "старое руководство, 030_Overview.md:8-18"}
+      {"path": "user-manual/100_Task.md", "status": "updated", "reason": "Добавлена операция восстановления",
+       "source": "sources/frontend/src/actions.ts:40-57", "proposal": "Explain how to restore an archived item.",
+       "sections": [
+         {"id": "restore-steps", "location": "Подраздел операций, после шага архивирования",
+          "status": "updated", "expected": "Explain the Restore action and the return to the active list.",
+          "facts": ["restore-action"]}
+       ]},
+      {"path": "user-manual/030_Overview.md", "status": "unchanged", "reason": "На странице перечислены разделы",
+       "source": "старое руководство, 030_Overview.md:8-18",
+       "sections": [{"id": "overview-list", "location": "Перечень разделов", "status": "unchanged",
+                     "expected": "Операции внутри архива не входят в перечень разделов."}]}
     ],
     "release_note": {
       "category": "new",
       "section": "user-manual/100_Task.md",
       "en": "Added an option to restore archived items.",
-      "ru": "Добавлена возможность восстановить элементы из архива."
+      "ru": "Добавлена возможность восстановить элементы из архива.",
+      "facts": ["restore-action"]
     }
 }
 ```
@@ -41,9 +57,21 @@
 }
 ```
 
-Для `doc` и `rn` укажи одну заметку на группу по [правилам выпуска](release-notes.md). Для уточнения существующей
-записи используй `record <файл.json> --replace` с тем же набором ID. Записи групп находятся в `work/decisions/`.
-`collect` строит `work/page-plan.json`. `publish` формирует итоговые `work/page-decisions.json` и `work/log.md`.
+Для `doc` и `rn` используй короткий общий ключ сценария по действию и результату (без Jira ID), а для `skip`
+достаточно причины и источника. Каждый публикуемый факт должен иметь точную ссылку `sources/путь:строки` на
+поведение и на включение в поставку этого продукта. Если оба видны в одном фрагменте, ссылка может повторяться.
+Укажи ID этих фактов в заметке и в каждом обновляемом месте. Для нескольких мест на странице добавь отдельные
+записи `sections` с короткими ключами и указателями на абзац, заголовок, таблицу, список или шаг.
+
+`collect` строит `work/page-plan.json` и список заметок `work/scenario-candidates.json`. Перед сборкой сравни
+заметки из всех пакетов. Запиши в `work/scenario-links.json` объект
+`{"aliases": {"имя-дубля": "канонический-ключ"}, "preferred": {"канонический-ключ": "APP-101"}}`.
+В `aliases` объединяй разные ключи только при совпадении действия и результата. В `preferred` укажи задачу,
+чья формулировка лучше всего отражает итог сборки, в том числе когда ключи совпадают. При отсутствии совпадений
+используй `{}`. Все Jira ID останутся в заметке, а предложения к страницам сохранятся в плане.
+Заметки оформляй по [правилам выпуска](release-notes.md). Для уточнения записи используй
+`record <файл.json> --replace` с тем же набором ID. `publish` формирует `work/page-decisions.json`,
+`work/log.md` и список адресных проверок в `work/review-targets.json`.
 
 `scripts/check.py --coverage` проверяет ID, поля решений, правки в обоих языках и строки release notes для
 `doc` и `rn`. Проверяющий агент

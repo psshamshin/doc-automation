@@ -423,7 +423,8 @@ def build_units(changelog: Dict[str, Any], code: Dict[str, Any], reach: Set[str]
         units.append({
             "id": uid,
             "task": g["task"],
-            "jira": ({k: jira_issue.get(k) for k in ("summary", "product_tags", "type", "status", "labels")}
+            "jira": ({k: jira_issue.get(k) for k in ("summary", "product_tags", "type", "status", "labels",
+                                                    "components", "fix_versions")}
                      | {"description": (jira_issue.get("description") or "")[:2000]}) if jira_issue else None,
             "versions": sorted({e["version"] for e in g["entries"]}),
             "entries": [{k: e[k] for k in ("id", "version", "section", "type", "tags", "text", "_markers", "_flags")} for e in g["entries"]],

@@ -17,6 +17,56 @@ from pipeline.draft import agent_label
 
 
 class ReleaseSkillChecksTest(unittest.TestCase):
+    def test_scenario_checks_facts_and_reviews_each_location_and_one_note(self):
+        with TemporaryDirectory() as directory:
+            ws = Path(directory)
+            (ws / "data").mkdir()
+            (ws / "sources").mkdir()
+            plan.write_json(ws / "data/skill_tasks.json", {"tasks": ["APP-1", "APP-2"], "plan_version": 2})
+            (ws / "sources/ui.ts").write_text("const enabled = true;\nrenderButton();\n")
+            fact = {"id": "restore", "statement": "Restore is enabled.", "source": "sources/ui.ts:2",
+                    "product_source": "sources/ui.ts:1-2"}
+            page = "admin-manual/Overview.md"
+            note = {"category": "new", "section": "general", "en": "Restore archived items.",
+                    "ru": "Восстановление записей.", "facts": ["restore"]}
+            rows = [
+                {"ids": ["APP-1"], "scenario": "restore-archived-item", "decision": "doc", "reason": "New action",
+                 "facts": [fact], "pages": [
+                     {"path": page, "status": "updated", "reason": "Update the product description",
+                      "source": fact["source"], "proposal": "Mention restoration.", "sections": [
+                          {"id": key, "location": title, "expected": "Mention restoring archived items.",
+                           "status": "updated", "facts": ["restore"]}
+                          for key, title in (("intro", "First paragraph"), ("features", "List of features"))
+                      ]}
+                 ], "release_note": note},
+                {"ids": ["APP-2"], "scenario": "recover-item", "decision": "rn", "reason": "Follow-up",
+                 "source": fact["source"], "facts": [fact.copy()], "pages": [],
+                 "release_note": {**note, "en": "Restore items from the archive."}},
+            ]
+            for row in rows:
+                submission = ws / "submission.json"
+                plan.write_json(submission, row)
+                plan.record(ws, submission)
+            plan.write_json(ws / "work/scenario-links.json", {
+                "aliases": {"recover-item": "restore-archived-item"},
+                "preferred": {"restore-archived-item": "APP-2"},
+            })
+            groups, status = plan.collect(ws)
+            self.assertEqual(status, {"missing": [], "issues": []})
+            for lang in ("eng", "rus"):
+                plan.write(ws / f"work/page-drafts/MD_{lang}/docs/{page}", "Overview\n\nRestoration\n")
+            plan.publish(ws, ("eng", "rus"), groups, build_notes=lambda: None)
+            self.assertEqual(plan.read_json(ws / "work/release-notes.json")["lines"], [
+                {**rows[1]["release_note"], "ids": ["APP-1", "APP-2"], "scenario": "restore-archived-item"}
+            ])
+            self.assertEqual(set(plan.read_json(ws / "work/review-targets.json")), {
+                "rn:restore-archived-item", f"APP-1:{page}:intro", f"APP-1:{page}:features",
+            })
+            rows[1]["facts"][0]["product_source"] = "sources/ui.ts:99"
+            plan.write_json(submission, rows[1])
+            with self.assertRaisesRegex(ValueError, "точные ссылки"):
+                plan.record(ws, submission, replace=True)
+
     def test_adjacent_deployment_question_is_logged_without_blocking_a_release(self):
         with TemporaryDirectory() as directory:
             ws = Path(directory)

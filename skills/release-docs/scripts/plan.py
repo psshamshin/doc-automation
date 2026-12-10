@@ -12,6 +12,7 @@ import tempfile
 
 import _ws
 from page_decisions import group_problems
+import scenarios
 
 
 def read_json(path):
@@ -47,7 +48,7 @@ def selected_tasks(ws):
     return set(read_json(ws / "data/skill_tasks.json")["tasks"])
 
 
-def validate(selected, groups):
+def validate(selected, groups, ws=None):
     issues = group_problems(selected, groups, {})
     seen = set()
     for group in groups:
@@ -72,13 +73,18 @@ def validate(selected, groups):
             proposal = page.get("proposal")
             if not isinstance(proposal, str) or not proposal.strip():
                 issues.append(f"{label}: добавьте предложение для {page.get('path')}")
-    return {"missing": sorted(selected - seen), "issues": issues}
+    missing = sorted(selected - seen)
+    if ws is not None and scenarios.enabled(ws) and len(issues) == len(missing):
+        for group in groups:
+            label = ", ".join(group["ids"])
+            issues.extend(f"{label}: {issue}" for issue in scenarios.validate(ws, group))
+    return {"missing": missing, "issues": issues}
 
 
 def record(ws, source, replace=False):
     group = read_json(source)
     selected = selected_tasks(ws)
-    errors = validate(selected, [group])
+    errors = validate(selected, [group], ws)
     missing_messages = {f"{uid}: решение не записано" for uid in errors["missing"]}
     problems = [issue for issue in errors["issues"] if issue not in missing_messages]
     if problems:
@@ -100,21 +106,33 @@ def record(ws, source, replace=False):
     write_json(dest, group, create=not replace)
 
 
-def by_page(groups):
+def by_page(groups, aliases=None):
     pages = defaultdict(list)
+    aliases = aliases or {}
     for group in groups:
         for page in group["pages"]:
             if page["status"] == "updated":
-                pages[page["path"]].append({"ids": group["ids"], **page})
+                item = {"ids": group["ids"], **page}
+                if "scenario" in group:
+                    scenario = group["scenario"]
+                    item["scenario"] = aliases.get(scenario, scenario)
+                pages[page["path"]].append(item)
     return dict(sorted(pages.items()))
 
 
 def collect(ws):
     groups = sorted(inputs(ws).values(), key=lambda group: group["ids"])
-    status = validate(selected_tasks(ws), groups)
+    status = validate(selected_tasks(ws), groups, ws)
+    aliases = {}
+    if not status["issues"] and scenarios.enabled(ws):
+        write_json(ws / "work/scenario-candidates.json", scenarios.candidates(groups))
+        try:
+            aliases, _ = scenarios.links(ws, groups)
+        except ValueError as error:
+            status["issues"].append(str(error))
     write_json(ws / "work/plan-status.json", status)
     if not status["issues"]:
-        write_json(ws / "work/page-plan.json", by_page(groups))
+        write_json(ws / "work/page-plan.json", by_page(groups, aliases))
     return groups, status
 
 
@@ -125,8 +143,14 @@ def report_rows(groups):
         lines.extend([f"## {ids}", "", f"Решение `{group['decision']}`. {group['reason']}", ""])
         if group.get("source"):
             lines.append(f"- Источник {group['source']}")
+        if group.get("scenario"):
+            lines.append(f"- Сценарий `{group['scenario']}`.")
+        for fact in group.get("facts", []):
+            lines.append(f"- Факт `{fact['id']}`. {fact['statement']} Поведение: {fact['source']}. Сборка: {fact['product_source']}.")
         for page in group["pages"]:
             lines.append(f"- `{page['path']}` (`{page['status']}`). {page['reason']}. Источник {page['source']}")
+            for section in page.get("sections", []):
+                lines.append(f"  - {section['location']} (`{section['status']}`). {section['expected']}")
         if group.get("release_note"):
             lines.append(f"- Release note. {group['release_note']['en']}")
         for item in group.get("questions", []):
@@ -167,8 +191,10 @@ def publish(ws, langs, groups, *, build_notes, baseline=None):
     if missing:
         raise ValueError("Не все черновики готовы. Список в work/draft-status.json.")
 
-    notes = [{**group["release_note"], "ids": group["ids"]} for group in groups
-             if group["decision"] in ("doc", "rn")]
+    planned = scenarios.enabled(ws)
+    notes = (list(scenarios.notes(groups, *scenarios.links(ws, groups))) if planned else
+             [{**group["release_note"], "ids": group["ids"]} for group in groups
+              if group["decision"] in ("doc", "rn")])
     for target, _ in additions:
         if not target.resolve().is_relative_to((ws / "result").resolve()):
             raise ValueError(f"Путь за пределами result: {target}")
@@ -179,6 +205,8 @@ def publish(ws, langs, groups, *, build_notes, baseline=None):
             write(target, content)
     write_json(decisions, {"groups": groups})
     write_json(ws / "work/release-notes.json", {"lines": notes})
+    if planned:
+        write_json(ws / "work/review-targets.json", scenarios.review_targets(groups, notes))
     write(ws / "work/log.md", report_rows(groups))
     build_notes()
 

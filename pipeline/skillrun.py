@@ -121,6 +121,16 @@ def task_md(unit: Dict[str, Any], d: Optional[Dict[str, Any]], skipped: Optional
     L.append("")
     if jira:
         L += ["## Jira", "", (jira.get("summary") or "").strip(), ""]
+        for field, name in (("labels", "Метки"), ("components", "Компоненты"), ("fix_versions", "Версии исправления")):
+            values = jira.get(field)
+            if isinstance(values, list) and values:
+                L.append(f"- {name}: {', '.join(map(str, values))}")
+            elif isinstance(values, str) and values.strip():
+                L.append(f"- {name}: {values.strip()}")
+        conflict = unit.get("decision", {}).get("product", {}).get("jira_conflict")
+        if conflict:
+            L += [f"- Jira указывает другой продукт ({conflict}). Сверьте применимость каждого факта по коду."]
+        L.append("")
         if (jira.get("description") or "").strip():
             L += [jira["description"].strip()[:3000], ""]
     L += ["## Чейнджлог", ""]
@@ -328,7 +338,7 @@ def prepare(dataset: Optional[str], ws: Path, only: Optional[List[str]] = None, 
     save_text(work / "tasks.md", tasks_md(units, tasks, skipped, titles))
     save_text(work / "release.md", release_md(ds, units, list(tasks), skipped, D, load_json(ds.data_dir / "07_code_edits.json"),
                                               load_json(ds.data_dir / "05_stale_texts.json"), only or []))
-    save_json(ds.data_dir / "skill_tasks.json", {"tasks": [u["id"] for u in units]})
+    save_json(ds.data_dir / "skill_tasks.json", {"tasks": [u["id"] for u in units], "plan_version": 2})
     prepare_doc_map(ds, work, store)
     save_json(ds.data_dir / "skill_run.json", {"source": str(src_root), "tasks": only or []})
     (work / "review").mkdir(parents=True, exist_ok=True)
@@ -468,28 +478,53 @@ class Runner:
         return rep
 
     def rounds(self, kind: str, force: bool = False) -> bool:
-        if REV.clean(self.ws, kind) and not force:
+        current = REV.state(self.ws, kind)
+        needs_baseline = kind == "docs" and (self.ws / "work/review-targets.json").is_file() \
+            and not REV.has_snapshot(self.ws, current)
+        if REV.clean(self.ws, kind) and not (force or needs_baseline):
             return True
         agent, rules, check = REVIEWS[kind]
         root = REV.directory(self.ws, kind)
         root.mkdir(parents=True, exist_ok=True)
         relative = root.relative_to(self.ws).as_posix()
-        current = REV.state(self.ws, kind)
         for n in range(current["round"] + 1, current["round"] + self.max_rounds + 1):
+            receipt = f"{relative}/fix-{n-1}.json"
+            receipt_instruction = (f" Запиши {receipt} в формате из references/review-rounds.md. "
+                                   "Подтверди только фактически внесенные исправления и перечисли все "
+                                   "затронутые файлы результата, включая EN и RU и обновленные release notes.")
             if current["pending"]:
                 planned_docs = kind == "docs" and (self.ws / "work/decisions").is_dir()
                 instructions = ("Правь записи групп через plan.py record --replace и черновики в work/page-drafts. "
                                 "Журнал и release notes пересоберет оркестратор." if planned_docs
                                 else f"Журнал проверки ведет рецензент. Затем запусти {check}.")
                 self.session(f"fix-v2-{kind}-{n-1}",
-                             f"Исправь открытые замечания из {relative}/round-{n-1}.md по источникам. {instructions}")
+                             f"Исправь открытые замечания из {relative}/round-{n-1}.md по источникам. "
+                             f"{instructions}" + (receipt_instruction if kind == "docs" and
+                                                   REV.has_snapshot(self.ws, current) else ""))
                 if planned_docs:
                     self.publish_planned_docs()
+                    if self.coverage()["issues"]:
+                        raise DatasetError("исправления не прошли проверку покрытия, подробности в work/coverage.json")
+            recheck = ""
+            if kind == "docs":
+                scope_file = f"{relative}/round-{n}-scope.json"
+                scope = REV.prepare_docs(self.ws, n)
+                if scope["issues"]:
+                    self.session(f"fix-scope-docs-{n}", f"Сверь замечания к объему проверки в {scope_file}."
+                                 + receipt_instruction)
+                    scope = REV.prepare_docs(self.ws, n)
+                    if scope["issues"]:
+                        raise DatasetError(f"объем проверки не подтвержден, подробности в {scope_file}")
+                if not scope["full"] and not scope["fixed"]:
+                    return not current["pending"] and not current.get("error")
+                recheck = (f" Объем проверки в {scope_file}. При full=false проверяй только отмеченные исправления "
+                           "из fixed по changes и targets. Соседние шаги читай для контекста исправления. "
+                           "Закрывай только ID из fixed.")
             self.session(f"review-v2-{kind}-{n}",
                          f"Раунд {n} по {rules}. Следуй формату skills/release-docs/references/review-rounds.md. "
                          f"Открытые замечания из всех раундов в {relative}/pending.json, если файл существует. "
                          f"Запиши JSON в {relative}/round-{n}.json. Если проверил часть замечаний, явно закрой только "
-                         "подтвержденные. Замечания с прежними ID в new не повторяй.", agent=agent)
+                         "подтвержденные. Замечания с прежними ID в new не повторяй." + recheck, agent=agent)
             current = REV.record(self.ws, kind, n)
             k = None if current["error"] else len(current["pending"])
             self.state.setdefault("rounds", {}).setdefault(kind, {})[str(n)] = k
@@ -566,6 +601,19 @@ class Runner:
             status = self.planned("collect")
             if (len(status["missing"]), len(status["issues"])) >= progress:
                 raise DatasetError("разбор задач остановился. Открытые задачи и ошибки в work/plan-status.json")
+
+        candidates = self.ws / "work/scenario-candidates.json"
+        links = self.ws / "work/scenario-links.json"
+        if candidates.is_file() and len(load_json(candidates)) > 1:
+            self.session("docs-scenarios", "Прочитай work/scenario-candidates.json. Сведи эквивалентные "
+                         "пользовательские сценарии до написания текста. Разные действия и результаты оставь "
+                         "отдельными. Запиши work/scenario-links.json по references/page-decisions.md навыка "
+                         "release-docs. При отсутствии совпадений запиши пустой объект. Правки страниц здесь не нужны.")
+            if not links.is_file():
+                raise DatasetError("сверка сценариев не записала work/scenario-links.json")
+            status = self.planned("collect")
+            if status["issues"]:
+                raise DatasetError("сверка сценариев не прошла проверку. Причины в work/plan-status.json")
 
         self.session("docs-assemble", "Выполни сборку страниц по work/page-plan.json и разделам 4–5 "
                      "skills/release-docs/SKILL.md. Сохрани черновики EN и RU в work/page-drafts/ и напиши work/report.md.")

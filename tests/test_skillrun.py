@@ -11,7 +11,7 @@ from pipeline import codemap as CM
 from pipeline import mapstore as MAP
 from pipeline import reviews as REV
 from pipeline import skillrun as SR
-from pipeline.common import load_json, save_json
+from pipeline.common import load_json, save_json, save_text
 from pipeline.layout import Dataset, DatasetError
 from tests.helpers import ROOT, Workdir
 
@@ -62,7 +62,10 @@ class DenyRulesTest(unittest.TestCase):
 
 class TaskMarkdownTest(unittest.TestCase):
     def test_dossier_has_changelog_labels_files_and_pages(self):
-        unit = {"id": "GUI-1", "versions": ["2.1.0"], "jira": {"summary": "Alarm button", "description": "Send alarm"},
+        unit = {"id": "GUI-1", "versions": ["2.1.0"],
+                "jira": {"summary": "Alarm button", "description": "Send alarm", "labels": ["old-app"],
+                         "components": ["UI"], "fix_versions": ["2.1.0"]},
+                "decision": {"product": {"jira_conflict": "old-app"}},
                 "entries": [{"version": "2.1.0", "section": "Added", "text": "Alarm button", "_flags": {"significant": True}},
                             {"version": "2.1.0", "section": "Added", "text": "tests", "_flags": {"test": True}}],
                 "files": [{"path": "apps/x/Alarm.tsx", "status": "added", "added_lines": 5, "removed_lines": 0,
@@ -72,7 +75,8 @@ class TaskMarkdownTest(unittest.TestCase):
              "pages": [{"page": "operator-manual/070_Panel.md", "sections": [1]}], "related": []}
         md = SR.task_md(unit, d, None, {"operator-manual/070_Panel.md": "Operator panel"})
         for part in ("# GUI-1: Alarm button", "2.1.0, Added: Alarm button", "tests (тест)", "| alarm | added |",
-                     "apps/x/Alarm.tsx", "operator-manual/070_Panel.md` (Operator panel)", '"Alarm"', "tasks.py diff GUI-1"):
+                     "apps/x/Alarm.tsx", "operator-manual/070_Panel.md` (Operator panel)", '"Alarm"', "tasks.py diff GUI-1",
+                     "Метки: old-app", "Компоненты: UI", "Версии исправления: 2.1.0", "Jira указывает другой продукт"):
             self.assertIn(part, md)
 
     def test_skipped_task_shows_reason(self):
@@ -106,6 +110,128 @@ class AuditTest(unittest.TestCase):
 
 
 class RoundsTest(unittest.TestCase):
+    def test_runner_skips_model_review_if_no_correction_was_marked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            root = REV.directory(ws, "docs")
+            save_text(ws / "result/MD_eng/docs/operator/Panel.md", "Open the panel.\n")
+            runner = SR.Runner(ws, "test", [], max_rounds=2)
+            calls = []
+
+            def session(name, text, agent=None):
+                calls.append(name)
+                if name == "review-v2-docs-1":
+                    save_json(root / "round-1.json", {"resolved": [], "new": [
+                        {"description": "Missing access requirement", "source": "ui.ts:1"},
+                    ]})
+                elif name == "fix-v2-docs-1":
+                    self.assertIn("fix-1.json", text)
+                    save_json(root / "fix-1.json", {"fixed": {}})
+
+            runner.session = session
+            self.assertFalse(runner.rounds("docs"))
+            self.assertEqual(calls, ["review-v2-docs-1", "fix-v2-docs-1"])
+            self.assertEqual(set(REV.state(ws, "docs")["pending"]), {"R1-001"})
+
+    def test_repeat_review_only_rechecks_claimed_diffs_and_keeps_unmarked_issues(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            root = REV.directory(ws, "docs")
+            en = "result/MD_eng/docs/operator/Panel.md"
+            ru = "result/MD_rus/docs/operator/Panel.md"
+            other = "result/MD_eng/docs/operator/Search.md"
+            target = "APP-1:operator/Panel.md:action"
+            save_json(ws / "work/review-targets.json", {target: {"expected": "Open the panel"}})
+            save_text(ws / en, "Open the panel.\nSelect an item.\n")
+            save_text(ws / ru, "Откройте панель.\nВыберите элемент.\n")
+            save_text(ws / other, "Search\n")
+            self.assertTrue(REV.prepare_docs(ws, 1)["full"])
+            save_json(root / "round-1.json", {"checked": [target], "resolved": [], "new": [
+                {"key": "panel/action", "description": "Missing condition", "source": "ui.ts:1"},
+                {"key": "search/filter", "description": "Missing filter", "source": "search.ts:2"},
+            ]})
+            REV.record(ws, "docs", 1)
+
+            save_text(ws / en, "With access, open the panel.\nSelect an item.\n")
+            save_text(ws / ru, "При наличии доступа откройте панель.\nВыберите элемент.\n")
+            save_json(root / "fix-1.json", {"fixed": {"R1-001": [en, ru]}})
+            scope = REV.prepare_docs(ws, 2)
+            self.assertFalse(scope["full"])
+            self.assertEqual(scope["issues"], [])
+            self.assertEqual(scope["fixed"], {"R1-001": [en, ru]})
+            self.assertEqual(set(scope["changes"]), {en, ru})
+            self.assertIn(" Select an item.", scope["changes"][en])
+            self.assertEqual(scope["targets"], [])
+            save_json(root / "round-2.json", {"checked": [], "new": [],
+                                             "resolved": [{"id": "R1-001", "evidence": "Condition present"}]})
+            reviewed = REV.record(ws, "docs", 2)
+            self.assertIsNone(reviewed["error"])
+            self.assertEqual(list(reviewed["pending"]), ["R1-002"])
+            self.assertEqual(reviewed["checked"], [target])
+
+    def test_repeat_review_rejects_unmarked_changes_and_stale_reports(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            root = REV.directory(ws, "docs")
+            page = "result/MD_eng/docs/operator/Panel.md"
+            other = "result/MD_eng/docs/operator/Search.md"
+            save_text(ws / page, "Panel\n")
+            save_text(ws / other, "Search\n")
+            REV.prepare_docs(ws, 1)
+            save_json(root / "round-1.json", {"resolved": [], "new": [
+                {"description": "Missing action", "source": "ui.ts:1"},
+                {"description": "Missing filter", "source": "search.ts:2"},
+            ]})
+            REV.record(ws, "docs", 1)
+            save_json(root / "fix-1.json", {"fixed": {"R1-001": [page]}})
+            self.assertTrue(REV.prepare_docs(ws, 2)["issues"])
+            save_text(ws / page, "Panel and action\n")
+            self.assertFalse(REV.prepare_docs(ws, 2)["issues"])
+            save_json(root / "round-2.json", {"resolved": [
+                {"id": "R1-002", "evidence": "Search looked correct"}
+            ], "new": []})
+            self.assertIn("не было заявлено", REV.record(ws, "docs", 2)["error"])
+
+            save_json(root / "fix-2.json", {"fixed": {"R1-001": [page]}})
+            save_text(ws / other, "Unexpected search edit\n")
+            self.assertIn(other, " ".join(REV.prepare_docs(ws, 3)["issues"]))
+            save_text(ws / other, "Search\n")
+            self.assertFalse(REV.prepare_docs(ws, 3)["issues"])
+            save_text(ws / page, "Panel edited after scope preparation\n")
+            save_json(root / "round-3.json", {"resolved": [
+                {"id": "R1-001", "evidence": "Action was present"}
+            ], "new": []})
+            result = REV.record(ws, "docs", 3)
+            self.assertIn("устарел", result["error"])
+            self.assertEqual(set(result["pending"]), {"R1-001", "R1-002"})
+
+    def test_review_keeps_uncovered_targets_and_merges_same_issue_key(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            rounds = REV.directory(ws, "docs")
+            save_json(ws / "work/review-targets.json", {"overview:intro": {}, "overview:list": {}})
+            save_json(rounds / "round-1.json", {
+                "checked": ["overview:list"],
+                "new": [{"key": "overview/intro/stale-description", "description": "Old intro", "source": "ui.ts:9"}],
+                "resolved": [],
+            })
+            first = REV.record(ws, "docs", 1)
+            self.assertIn("overview:intro", first["error"])
+            save_json(rounds / "round-2.json", {
+                "checked": ["overview:intro"],
+                "new": [{"key": "overview/intro/stale-description", "description": "Intro needs update", "source": "ui.ts:12"}],
+                "resolved": [],
+            })
+            second = REV.record(ws, "docs", 2)
+            self.assertIsNone(second["error"])
+            self.assertEqual(list(second["pending"]), ["R1-001"])
+            self.assertIn("ui.ts:12", second["pending"]["R1-001"]["source"])
+            save_json(rounds / "round-3.json", {
+                "checked": [], "new": [], "resolved": [{"id": "R1-001", "evidence": "Updated both intro paragraphs"}],
+            })
+            REV.record(ws, "docs", 3)
+            self.assertTrue(REV.clean(ws, "docs"))
+
     def test_review_and_fix_until_clean(self):
         tmp = Path(tempfile.mkdtemp()).resolve()
         self.addCleanup(shutil.rmtree, tmp)
