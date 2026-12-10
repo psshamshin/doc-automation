@@ -204,6 +204,14 @@ class ProductMapsTest(Workdir):
         self.approve_fixture_maps(work, load_json(doc_meta))
         self.assertEqual(len(SR.save_maps(self.out, first)), 2)
 
+        store = MAP.Store(self.project, first.profile["name"])
+        version = first.versions["ui_new"]
+        entry = store.find("code", version)
+        entry.pop("inventory_version")
+        entry["inventory"] = MAP.code_inventory(load_json(self.out / "data/code_map.json"),
+                                                first.slot("source-code-new"), legacy=True)
+        store.save("code", version, entry)
+
         repeat = self.tmp / "repeat"
         SR.prepare(str(self.data), repeat)
         self.assertTrue(load_json(repeat / meta.relative_to(self.out))["verified"])

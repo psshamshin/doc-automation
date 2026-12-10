@@ -15,13 +15,21 @@ from . import docs
 from . import product as P
 from .common import load_json, semver_key
 
+CODE_INVENTORY_VERSION = 2
+
 
 def digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def code_inventory(cm: Dict[str, Any], root: Path) -> Dict[str, str]:
-    screens = {s["path"]: s for s in cm["screens"]}
+def code_inventory(cm: Dict[str, Any], root: Path, *, legacy=False) -> Dict[str, str]:
+    screens = {}
+    for screen in cm["screens"]:
+        facts = dict(screen)
+        # Номер строки помогает найти маршрут, а его смещение не меняет описание экрана.
+        if not legacy and "router" in facts:
+            facts["router"] = re.sub(r":\d+$", "", facts["router"])
+        screens[screen["path"]] = facts
     inventory = {}
     for name, module in cm["modules"].items():
         facts = {k: v for k, v in module.items() if k not in ("new", "docs_eng", "docs_rus")}

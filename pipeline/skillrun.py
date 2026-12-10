@@ -231,11 +231,17 @@ def build_code_map(ds: Dataset, ws: Path, store: MAP.Store) -> Dict[str, Any]:
         draft = None
     if draft:
         stored = draft
-    inventory = MAP.code_inventory(cm, ds.slot(P.SLOT_CODE_NEW))
-    changes = MAP.delta(stored.get("inventory", {}), inventory)
+    root = ds.slot(P.SLOT_CODE_NEW)
+    inventory = MAP.code_inventory(cm, root)
+    previous = stored.get("inventory", {})
+    if previous and stored.get("inventory_version", 1) < MAP.CODE_INVENTORY_VERSION:
+        legacy = MAP.code_inventory(cm, root, legacy=True)
+        previous = {name: inventory[name] if old == legacy.get(name) else old for name, old in previous.items()}
+    changes = MAP.delta(previous, inventory)
     changed = set(changes["changed"])
     meta = {"repo": repo, "app": app, "version": version, "product": ds.profile["name"],
             "stored_version": stored.get("version"), "inventory": inventory, "changes": changes,
+            "inventory_version": MAP.CODE_INVENTORY_VERSION,
             "review_all": bool(draft),
             "verified": bool(not draft and stored.get("overview") and not any(changes.values())
                              and all(stored.get("descriptions", {}).get(name) for name in inventory)), "rounds": []}
@@ -662,6 +668,7 @@ def save_maps(ws: Path, ds: Dataset) -> List[str]:
                         for name in meta["inventory"]}
         if overview and all(descriptions.values()):
             entry = {k: meta[k] for k in ("repo", "app", "inventory")}
+            entry["inventory_version"] = meta.get("inventory_version", 1)
             saved.append(str(store.save("code", meta["version"], dict(entry, overview=overview, descriptions=descriptions))))
     dm_meta = load_json(work / "doc-map.meta.json") if (work / "doc-map.meta.json").is_file() else {}
     version = ds.versions.get("docs_base_version") or "unknown"

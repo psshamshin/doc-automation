@@ -7,6 +7,7 @@ import unittest
 from pathlib import Path
 
 from pipeline import codemap as CM
+from pipeline import mapstore as MAP
 
 FILES = {
     "package.json": '{"name": "@x/root"}',
@@ -66,6 +67,19 @@ class CodeMapTest(unittest.TestCase):
         self.assertEqual(sc["/info"]["module"], "apps/shop/src/pages/info")       # компонент объявлен в роутере
         self.assertTrue(sc["/dev"]["dev_only"])
         self.assertFalse(sc["/orders"]["dev_only"])
+
+    def test_route_location_does_not_invalidate_a_dependent_module(self):
+        name = "packages/pages/orders"
+        screen = next(s for s in self.cm["screens"] if s["path"] == "/orders")
+        before = MAP.code_inventory(self.cm, self.root)[name]
+        old_location = MAP.code_inventory(self.cm, self.root, legacy=True)[name]
+        router, line = screen["router"].rsplit(":", 1)
+        screen["router"] = f"{router}:{int(line) + 3}"
+        self.assertEqual(MAP.code_inventory(self.cm, self.root)[name], before)
+        self.assertNotEqual(MAP.code_inventory(self.cm, self.root, legacy=True)[name], old_location)
+        self.assertEqual(screen["router"], f"{router}:{int(line) + 3}")
+        screen["auth"] = "orders:read"
+        self.assertNotEqual(MAP.code_inventory(self.cm, self.root)[name], before)
 
     def test_named_import_from_barrel_does_not_pull_whole_package(self):
         self.assertNotIn("packages/pages/other", self.cm["modules"])
