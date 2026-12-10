@@ -51,3 +51,23 @@ class ReleaseSkillChecksTest(unittest.TestCase):
             group["ids"].append("APP-2")
             path.write_text(json.dumps({"groups": [group]}))
             self.assertEqual(page_decisions.problems(ws, roots, {lang: {"page.md": None} for lang in roots}), [])
+
+    def test_coverage_requires_a_bilingual_note_and_evidence_for_an_unedited_task(self):
+        with TemporaryDirectory() as directory:
+            ws = Path(directory)
+            (ws / "data").mkdir()
+            (ws / "work").mkdir()
+            (ws / "data/skill_tasks.json").write_text(json.dumps({"tasks": ["APP-1", "APP-2"]}))
+            groups = [{"ids": ["APP-1"], "decision": "rn", "pages": [],
+                       "reason": "Visible fix", "source": "CHANGELOG.md:10"},
+                      {"ids": ["APP-2"], "decision": "skip", "pages": [], "reason": "Tests only"}]
+            (ws / "work/page-decisions.json").write_text(json.dumps({"groups": groups}))
+            notes = ws / "work/release-notes.json"
+            notes.write_text(json.dumps({"lines": [{"ids": ["APP-2"], "en": "Fixed", "ru": "Исправлено"}]}))
+            result = page_decisions.coverage(ws, {}, {})
+            self.assertFalse(result["missing"])
+            self.assertEqual(len(result["issues"]), 3)
+            groups[1]["source"] = "diff: tests/test_a.py"
+            (ws / "work/page-decisions.json").write_text(json.dumps({"groups": groups}))
+            notes.write_text(json.dumps({"lines": [{"ids": ["APP-1"], "en": "Fixed", "ru": "Исправлено"}]}))
+            self.assertEqual(page_decisions.coverage(ws, {}, {}), {"missing": [], "issues": []})

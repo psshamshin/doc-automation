@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 from pipeline import codemap as CM
 from pipeline import mapstore as MAP
+from pipeline import reviews as REV
 from pipeline import skillrun as SR
 from pipeline.common import load_json, save_json
 from pipeline.layout import Dataset, DatasetError
@@ -107,24 +108,69 @@ class AuditTest(unittest.TestCase):
 class RoundsTest(unittest.TestCase):
     def test_review_and_fix_until_clean(self):
         tmp = Path(tempfile.mkdtemp()).resolve()
-        (tmp / "work" / "code-map").mkdir(parents=True)
+        self.addCleanup(shutil.rmtree, tmp)
         runner = SR.Runner(tmp, "sonnet", [])
-        issues = {1: 3, 2: 0}
         calls = []
 
         def session(name, text, agent=None):
             calls.append((name, agent))
-            if name.startswith("review-map-"):
+            if name.startswith("review-v2-map-"):
                 n = int(name.rsplit("-", 1)[1])
-                (tmp / f"work/code-map/review-{n}.md").write_text(f"# Раунд {n}\n\nЗамечаний: {issues[n]}\n")
+                data = {
+                    1: {"new": [{"description": "Wrong title", "source": "ui.ts:3"},
+                                {"description": "Wrong audience", "source": "ui.ts:12"}], "resolved": []},
+                    2: {"new": [], "resolved": [{"id": "R1-001", "evidence": "Confirmed at ui.ts:3"}]},
+                    3: {"new": [], "resolved": [{"id": "R1-002", "evidence": "Confirmed at ui.ts:12"}]},
+                }[n]
+                save_json(REV.directory(tmp, "map") / f"round-{n}.json", data)
             return {}
         runner.session = session
         self.assertTrue(runner.rounds("map"))
-        self.assertEqual(calls, [("review-map-1", "map-reviewer"), ("map-fix-1", None), ("review-map-2", "map-reviewer")])
-        self.assertEqual(runner.state["rounds"]["map"], {"1": 3, "2": 0})
-        self.assertEqual(SR.count_issues(tmp / "work/code-map/review-1.md"), 3)
-        self.assertIsNone(SR.count_issues(tmp / "missing.md"))
-        shutil.rmtree(tmp)
+        self.assertEqual(calls, [("review-v2-map-1", "map-reviewer"), ("fix-v2-map-1", None),
+                                 ("review-v2-map-2", "map-reviewer"), ("fix-v2-map-2", None),
+                                 ("review-v2-map-3", "map-reviewer")])
+        self.assertEqual(runner.state["rounds"]["map"], {"1": 2, "2": 1, "3": 0})
+
+    def test_missing_or_invalid_review_cannot_erase_pending_findings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            rounds = REV.directory(root, "docs")
+            save_json(rounds / "round-1.json", {"new": [{"description": "Missing action", "source": "ui.ts:9"}],
+                                               "resolved": []})
+            REV.record(root, "docs", 1)
+            result = REV.record(root, "docs", 2)
+            self.assertTrue(result["error"])
+            save_json(rounds / "round-3.json", {"new": [], "resolved": [{"id": "R1-001", "evidence": ""}]})
+            result = REV.record(root, "docs", 3)
+            self.assertTrue(result["error"])
+            self.assertEqual(list(result["pending"]), ["R1-001"])
+            self.assertFalse(REV.clean(root, "docs"))
+
+    def test_report_does_not_end_work_before_coverage(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            report = root / "work/report.md"
+            report.parent.mkdir()
+            report.write_text("Partial report exists.")
+            runner = SR.Runner(root, "sonnet", [])
+            runner.coverage = unittest.mock.Mock(side_effect=[
+                {"missing": [f"ISSUE-{i}" for i in range(10)], "issues": ["missing"] * 10},
+                {"missing": ["ISSUE-9"], "issues": ["missing"]},
+                {"missing": [], "issues": []},
+            ])
+            runner.session = unittest.mock.Mock()
+            runner.complete_docs()
+            self.assertEqual([c.args[0] for c in runner.session.call_args_list],
+                             ["docs", "docs-repair-1", "docs-repair-2", "docs-repair-3"])
+            self.assertIn("ISSUE-9", runner.session.call_args_list[2].args[1])
+
+    def test_no_progress_is_an_incomplete_run(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            runner = SR.Runner(Path(tmp), "sonnet", [])
+            runner.coverage = lambda: {"missing": ["ISSUE-1"], "issues": ["missing"]}
+            runner.session = unittest.mock.Mock()
+            with self.assertRaisesRegex(DatasetError, "прогон не завершен"):
+                runner.complete_docs()
 
 
 class ProductMapsTest(Workdir):
@@ -143,8 +189,9 @@ class ProductMapsTest(Workdir):
             path.write_text(before.replace(CM.TODO, "**Назначение:** Пример."))
         pages = ["`./" + p[4:] + "`" for p in doc_meta["inventory"] if p.startswith("eng/")]
         (work / "doc-map.md").write_text("\n".join(pages))
-        (code / "review-1.md").write_text("Замечаний: 0")
-        (work / "doc-map-review-1.md").write_text("Замечаний: 0")
+        for kind in ("map", "doc-map"):
+            save_json(REV.directory(work.parent, kind) / "round-1.json", {"new": [], "resolved": []})
+            REV.record(work.parent, kind, 1)
 
     def test_preparation_reuses_maps_and_picks_up_unattributed_changes(self):
         first = SR.prepare(str(self.data), self.out, release="0.2.0")

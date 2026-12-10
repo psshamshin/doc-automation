@@ -40,7 +40,7 @@ def main():
     from pipeline import checks as CHK
     from pipeline import docs as DOCS
     from pipeline import product as P
-    from pipeline.common import save_text
+    from pipeline.common import read_text, save_json, save_text
     old = {lang: DOCS.docs_root(ds.slot(P.SLOT_DOCS_OLD), lang) for lang in ds.langs}
     new = {lang: ds.result_dir / f"MD_{lang}" / "docs" for lang in ds.langs}
     ch = {lang: changed_pages(old[lang], new[lang]) for lang in ds.langs}
@@ -68,7 +68,16 @@ def main():
     L += ["## Замечания", ""] + ([f"- {x}" for x in issues] or ["Нет."]) + [""]
     coverage = []
     if "--coverage" in sys.argv:
-        coverage = page_decisions.problems(ws, new, ch)
+        report = page_decisions.coverage(ws, new, ch)
+        coverage = report["issues"]
+        for name in ("log.md", "report.md"):
+            if not (read_text(ws / "work" / name) or "").strip():
+                coverage.append(f"нет work/{name}")
+        for lang, root in new.items():
+            release_notes = root / P.RELEASE_NOTES_DIR / ds.versions["release_notes_file"]
+            if not (read_text(release_notes) or "").strip():
+                coverage.append(f"{lang}: нет файла release notes {release_notes.name}")
+        save_json(ws / "work" / "coverage.json", report)
         L += ["## Решения по связанным страницам", ""] + ([f"- {x}" for x in coverage] or [
             "По всем задачам прогона есть решения. Проверяющий сверяет полноту списка страниц и основания."
         ]) + [""]

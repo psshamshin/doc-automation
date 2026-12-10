@@ -30,6 +30,8 @@ def problems(ws, roots, changes):
                 or not isinstance(group.get("reason"), str) or not group["reason"].strip()):
             issues.append(f"{label}: нужны decision, reason и список pages")
             continue
+        if not pages and (not isinstance(group.get("source"), str) or not group["source"].strip()):
+            issues.append(f"{label}: для решения без страниц нужен источник")
         listed, updated = set(), 0
         for page in pages:
             rel = page.get("path") if isinstance(page, dict) else None
@@ -58,3 +60,29 @@ def problems(ws, roots, changes):
             issues.append(f"{label}: статус updated требует решения doc")
     issues.extend(f"{uid}: решение не записано" for uid in sorted(selected - seen))
     return issues
+
+
+def coverage(ws, roots, changes):
+    selected = set(json.loads((ws / "data/skill_tasks.json").read_text(encoding="utf-8"))["tasks"])
+    issues = problems(ws, roots, changes)
+    try:
+        groups = json.loads((ws / "work/page-decisions.json").read_text(encoding="utf-8"))["groups"]
+        decisions = {uid: group.get("decision") for group in groups for uid in group["ids"] if isinstance(uid, str)}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        decisions = {}
+    expected_notes = {uid for uid, decision in decisions.items() if decision in ("doc", "rn")}
+    noted = set()
+    try:
+        release_notes = json.loads((ws / "work/release-notes.json").read_text(encoding="utf-8"))["lines"]
+        if not isinstance(release_notes, list):
+            raise ValueError("ожидается список lines")
+        for line in release_notes:
+            if (not isinstance(line["ids"], list) or not all(isinstance(uid, str) for uid in line["ids"])
+                    or not all(isinstance(line.get(lang), str) and line[lang].strip() for lang in ("en", "ru"))):
+                raise ValueError("для строки нужны ids и текст EN/RU")
+            noted.update(line["ids"])
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        issues.append(f"work/release-notes.json: {error}")
+    issues.extend(f"{uid}: нет строки в release notes" for uid in sorted(expected_notes - noted))
+    issues.extend(f"{uid}: строка release notes без решения doc или rn" for uid in sorted(noted - expected_notes))
+    return {"missing": sorted(selected - decisions.keys()), "issues": issues}

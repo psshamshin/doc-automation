@@ -21,6 +21,7 @@ from . import codemap as CM
 from . import dossier as DOS
 from . import llm as LLM
 from . import mapstore as MAP
+from . import reviews as REV
 from . import product as P
 from .common import ROOT, load_json, log, read_text, save_json, save_text
 from .layout import Dataset, DatasetError
@@ -238,6 +239,7 @@ def build_code_map(ds: Dataset, ws: Path, store: MAP.Store) -> Dict[str, Any]:
             "review_all": bool(draft),
             "verified": bool(not draft and stored.get("overview") and not any(changes.values())
                              and all(stored.get("descriptions", {}).get(name) for name in inventory)), "rounds": []}
+    meta["review_reused"] = meta["verified"]
     states = CM.write_map(cm, ws / "work" / "code-map", f"{ds.profile['title']} {ds.versions['ui_new']}", meta,
                           stored, changed)
     save_json(ds.data_dir / "code_map.json", cm)
@@ -264,7 +266,8 @@ def prepare_doc_map(ds: Dataset, work: Path, store: MAP.Store) -> None:
     save_json(work / "doc-map.meta.json", dict(scope, inventory=inventory, version=version,
                                                product=ds.profile["name"], stored_version=stored.get("version"),
                                                review_all=not stored and draft.is_file(),
-                                               verified=bool(stored) and not any(changes.values())))
+                                               verified=bool(stored) and not any(changes.values()),
+                                               review_reused=bool(stored) and not any(changes.values())))
     lines = ["# Изменения исходной документации для карты", "", f"Базовая документация {version}."]
     if stored:
         lines += [f"Сохраненная карта от версии {stored['version']}."]
@@ -360,39 +363,16 @@ PROMPTS = {
            "и блок «Функции продукта» в work/code-map/README.md, затем запусти mapcheck.py code и исправь найденное.",
     "map-continue": "Продолжи разметку кода навыком repo-map: осталось {n} модулей без описания (список: mapcheck.py code). "
                     "Опиши их все и блок «Функции продукта»; помощников, если запускаешь, дождись до конца своей работы.",
-    "docs-continue": "Продолжи подготовку документации навыком release-docs с того места, где работа остановилась: "
-                     "сверь work/log.md со списком задач, доделай оставшиеся шаги и итоговый отчет work/report.md.",
-    "map-fix": "Исправь разметку кода по замечаниям work/code-map/review-{n}.md (навык repo-map): исправь описания или "
-               "ответь под замечанием «Не согласен: ...» с доказательством из кода. Затем mapcheck.py code.",
     "doc-map": "Выполни навык doc-map: прочитай work/doc-map-changes.md и создай или обнови work/doc-map.md. "
                "Затем запусти mapcheck.py doc и исправь найденное.",
-    "doc-map-fix": "Исправь карту документации по замечаниям work/doc-map-review-{n}.md (навык doc-map): исправь карту или "
-                   "ответь под замечанием «Не согласен: ...» с доказательством. Затем mapcheck.py doc.",
     "docs": "Подготовь документацию релиза в этой рабочей папке навыком release-docs: выполни все шаги навыка до итогового "
             "отчета work/report.md. Статус карт и замечания к ним смотри в work/ и сверяй выводы с исходниками.",
-    "docs-fix": "Исправь правки документации по замечаниям work/review/round-{n}.md (навык release-docs): английские и русские "
-                "страницы, release notes через rn.py, журнал work/log.md и отчет work/report.md. Если не согласен, ответь под "
-                "замечанием «Не согласен: ...» с доказательством. Затем check.py.",
 }
 REVIEWS = {
-    "map": ("map-reviewer", "work/code-map/review-{n}.md",
-            "Раунд {n} проверки разметки кода по skills/repo-map/references/verify.md. Замечания запиши в "
-            "work/code-map/review-{n}.md, последней строкой «Замечаний: N»."),
-    "doc-map": ("map-reviewer", "work/doc-map-review-{n}.md",
-                "Раунд {n} проверки карты документации work/doc-map.md по skills/doc-map/references/verify.md. "
-                "Замечания запиши в work/doc-map-review-{n}.md, последней строкой «Замечаний: N»."),
-    "docs": ("doc-reviewer", "work/review/round-{n}.md",
-             "Раунд {n} проверки правок документации релиза по skills/release-docs/references/review.md. "
-             "Раунд 1: все задачи из work/log.md. Раунд 2 и следующие: задачи с замечаниями раунда {prev} "
-             "(work/review/round-{prev}.md, исправлены ли, обоснован ли ответ «Не согласен») и страницы, измененные после "
-             "него. Замечания запиши в work/review/round-{n}.md по задачам, последней строкой «Замечаний: N»."),
+    "map": ("map-reviewer", "skills/repo-map/references/verify.md", "mapcheck.py code"),
+    "doc-map": ("map-reviewer", "skills/doc-map/references/verify.md", "mapcheck.py doc"),
+    "docs": ("doc-reviewer", "skills/release-docs/references/review.md", "rn.py и check.py --coverage"),
 }
-ISSUES_RE = re.compile(r"Замечаний:\s*(\d+)")
-
-
-def count_issues(path: Path) -> Optional[int]:
-    found = ISSUES_RE.findall(read_text(path) or "")
-    return int(found[-1]) if found else None
 
 
 def maps_pass_checks(ws: Path, kind: str) -> bool:
@@ -480,28 +460,74 @@ class Runner:
         log(f"этап {name}: {rep['wall_seconds']} с, ходов {rep['turns']}, ${rep['cost_usd']}")
         return rep
 
-    def rounds(self, kind: str) -> bool:
-        """Раунды проверки отдельным агентом и исправления, пока раунд не пройдет без замечаний."""
-        agent, file, text = REVIEWS[kind]
-        fix = {"map": "map-fix", "doc-map": "doc-map-fix", "docs": "docs-fix"}[kind]
-        for n in range(1, self.max_rounds + 1):
-            self.session(f"review-{kind}-{n}", text.format(n=n, prev=n - 1), agent=agent)
-            k = count_issues(self.ws / file.format(n=n))
+    def rounds(self, kind: str, force: bool = False) -> bool:
+        if REV.clean(self.ws, kind) and not force:
+            return True
+        agent, rules, check = REVIEWS[kind]
+        root = REV.directory(self.ws, kind)
+        root.mkdir(parents=True, exist_ok=True)
+        relative = root.relative_to(self.ws).as_posix()
+        current = REV.state(self.ws, kind)
+        for n in range(current["round"] + 1, current["round"] + self.max_rounds + 1):
+            if current["pending"]:
+                self.session(f"fix-v2-{kind}-{n-1}",
+                             f"Исправь открытые замечания из {relative}/round-{n-1}.md по источникам. "
+                             f"Журнал проверки ведет рецензент. Затем запусти {check}.")
+            self.session(f"review-v2-{kind}-{n}",
+                         f"Раунд {n} по {rules}. Следуй формату skills/release-docs/references/review-rounds.md. "
+                         f"Открытые замечания из всех раундов в {relative}/pending.json, если файл существует. "
+                         f"Запиши JSON в {relative}/round-{n}.json. Если проверил часть замечаний, явно закрой только "
+                         "подтвержденные. Замечания с прежними ID в new не повторяй.", agent=agent)
+            current = REV.record(self.ws, kind, n)
+            k = None if current["error"] else len(current["pending"])
             self.state.setdefault("rounds", {}).setdefault(kind, {})[str(n)] = k
             self._save()
-            log(f"проверка {kind}, раунд {n}: замечаний {k if k is not None else 'нет файла'}")
+            log(f"проверка {kind}, раунд {n}: замечаний {k if k is not None else current['error']}")
             if k == 0:
                 return True
-            if k is not None:
-                self.session(f"{fix}-{n}", PROMPTS[fix].format(n=n))
         return False
+
+    def coverage(self) -> Dict[str, Any]:
+        path = self.ws / "work/coverage.json"
+        path.unlink(missing_ok=True)
+        script = SKILLS_DIR / MAIN_SKILL / "scripts/check.py"
+        result = subprocess.run([sys.executable, str(script), "--coverage"], cwd=self.ws, stdout=subprocess.DEVNULL)
+        if not path.is_file():
+            raise DatasetError("проверка покрытия не записала work/coverage.json")
+        report = load_json(path)
+        if result.returncode != int(bool(report["issues"])):
+            raise DatasetError(f"проверка покрытия завершилась с кодом {result.returncode}")
+        return report
+
+    def complete_docs(self) -> None:
+        """Дорабатывает все пропуски отдельными порциями, выход с ошибкой при остановке прогресса."""
+        self.session("docs", PROMPTS["docs"])
+        index = sum(key.startswith("docs-repair-") for key in self.state["done"])
+        report = self.coverage()
+        while report["issues"]:
+            progress = (len(report["missing"]), len(report["issues"]))
+            missing = report["missing"]
+            batches = [missing[i:i + 8] for i in range(0, len(missing), 8)] or [[]]
+            self.state["docs_review_required"] = True
+            self._save()
+            for ids in batches:
+                index += 1
+                scope = f"Без решения остались: {', '.join(ids)}." if ids else "Исправь оставшиеся ошибки покрытия."
+                self.session(f"docs-repair-{index}", f"{scope} Продолжи навык release-docs по work/checks.md и "
+                             "work/coverage.json. Доведи выбранные задачи до документированного решения по источникам. "
+                             "Сохрани подтвержденные правки, журнал и решения прежних групп. Обнови release notes обоих "
+                             "языков и итоговый отчет. Вопросы без подтверждения оставь открытыми.")
+            report = self.coverage()
+            if (len(report["missing"]), len(report["issues"])) >= progress:
+                raise DatasetError("прогон не завершен: проверка покрытия не продвинулась. "
+                                   "Открытые задачи и причины в work/checks.md и work/coverage.json")
 
     def run(self) -> None:
         work = self.ws / "work"
         meta_path = work / "code-map" / "meta.json"
         meta = load_json(meta_path)
         code_ready = maps_pass_checks(self.ws, "code")
-        if not meta.get("verified") or not code_ready:
+        if not (meta.get("verified") and (meta.get("review_reused") or REV.clean(self.ws, "map"))) or not code_ready:
             if not (meta.get("review_all") and code_ready):
                 self.session("map", PROMPTS["map"])
                 for k in range(1, 4):
@@ -511,24 +537,26 @@ class Runner:
                     log(f"разметка кода: без описания {len(left)}")
                     self.session(f"map-continue-{k}", PROMPTS["map-continue"].format(n=len(left)))
             meta = load_json(meta_path)
-            meta["verified"] = self.rounds("map") and maps_pass_checks(self.ws, "code")
+            meta["verified"] = self.rounds("map", force=not code_ready) and maps_pass_checks(self.ws, "code")
+            meta["review_reused"] = False
             meta["rounds"] = self.state.get("rounds", {}).get("map", {})
             save_json(meta_path, meta)
         dm_meta = load_json(work / "doc-map.meta.json") if (work / "doc-map.meta.json").is_file() else {}
         doc_ready = maps_pass_checks(self.ws, "doc")
-        if not dm_meta.get("verified") or not doc_ready:
+        if not (dm_meta.get("verified") and (dm_meta.get("review_reused") or REV.clean(self.ws, "doc-map"))) or not doc_ready:
             if not (dm_meta.get("review_all") and doc_ready):
                 self.session("doc-map", PROMPTS["doc-map"])
-            ok = self.rounds("doc-map")
+            ok = self.rounds("doc-map", force=not doc_ready)
             ok = ok and maps_pass_checks(self.ws, "doc")
-            dm_meta.update(verified=ok, rounds=self.state.get("rounds", {}).get("doc-map", {}))
+            dm_meta.update(verified=ok, review_reused=False, rounds=self.state.get("rounds", {}).get("doc-map", {}))
             save_json(work / "doc-map.meta.json", dm_meta)
-        self.session("docs", PROMPTS["docs"])
-        for k in range(1, 3):
-            if (work / "report.md").is_file():
-                break
-            self.session(f"docs-continue-{k}", PROMPTS["docs-continue"])
-        self.rounds("docs")
+        self.complete_docs()
+        if not self.rounds("docs", force=self.state.get("docs_review_required", False)):
+            raise DatasetError("прогон не завершен: остались замечания рецензента в work/review/rounds/")
+        if self.coverage()["issues"]:
+            raise DatasetError("прогон не завершен: после рецензии остались ошибки покрытия в work/checks.md")
+        self.state["docs_review_required"] = False
+        self._save()
 
     def totals(self) -> Dict[str, Any]:
         s = self.state["sessions"].values()
@@ -543,12 +571,6 @@ class Runner:
                 "rounds": self.state.get("rounds", {}), "stages": list(self.state["sessions"])}
 
 
-def review_passed(directory: Path, stem: str) -> bool:
-    reviews = [(int(p.stem.rsplit("-", 1)[1]), p) for p in directory.glob(f"{stem}-*.md")
-               if p.stem.rsplit("-", 1)[1].isdigit()]
-    return bool(reviews) and count_issues(max(reviews)[1]) == 0
-
-
 def save_maps(ws: Path, ds: Dataset) -> List[str]:
     """Публикует проверенные карты этого продукта и версий из рабочей папки."""
     saved = []
@@ -558,7 +580,7 @@ def save_maps(ws: Path, ds: Dataset) -> List[str]:
     store = MAP.Store(ds.base, product)
     meta = load_json(code / "meta.json")
     if (meta.get("product") == product and meta["version"] == ds.versions["ui_new"]
-            and (meta.get("verified") or review_passed(code, "review")) and maps_pass_checks(ws, "code")):
+            and (meta.get("review_reused") or REV.clean(ws, "map")) and maps_pass_checks(ws, "code")):
         overview = CM.read_desc(read_text(code / "README.md"))
         descriptions = {name: CM.read_desc(read_text(code / "modules" / f"{CM.slug(name)}.md"))
                         for name in meta["inventory"]}
@@ -569,7 +591,7 @@ def save_maps(ws: Path, ds: Dataset) -> List[str]:
     version = ds.versions.get("docs_base_version") or "unknown"
     doc_text = read_text(work / "doc-map.md")
     if (dm_meta.get("product") == product and dm_meta["version"] == version and doc_text
-            and (dm_meta.get("verified") or review_passed(work, "doc-map-review"))
+            and (dm_meta.get("review_reused") or REV.clean(ws, "doc-map"))
             and maps_pass_checks(ws, "doc")):
         entry = {k: dm_meta[k] for k in ("guides", "inventory")}
         saved.append(str(store.save("docs", version, dict(entry, text=doc_text))))
@@ -621,12 +643,12 @@ def cmd_skill(dataset: Optional[str], args) -> None:
     try:
         runner.run()
     except LLM.LimitError as e:
-        save_json(ws / "agent" / "audit.json", runner.totals())
         raise DatasetError(f"исчерпан лимит модели ({e}). Запустите ту же команду после сброса лимита: пройденные этапы "
                            f"не повторяются (agent/stages.json)")
+    finally:
+        save_json(ws / "agent" / "audit.json", runner.totals())
     finish(ws)
     tot = runner.totals()
-    save_json(ws / "agent" / "audit.json", tot)
     save_json(ws / "agent" / "runtime.json", {"seconds": tot["seconds"], "backend": "claude", "model": args.model,
                                               "llm": {"calls": tot["turns"], "input": tot["input_tokens"],
                                                       "output": tot["output_tokens"], "cost_usd": tot["cost_usd"]}})
