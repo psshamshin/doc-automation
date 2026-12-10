@@ -44,17 +44,21 @@ def section_label(unit: Dict[str, Any], titles: Dict[str, str], lang: str) -> st
     return P.RN_TITLES[lang]["general"]
 
 def agent_label(section: Optional[str], index: Dict[str, Any], lang: str, current: Optional[Dict[str, Any]] = None) -> Optional[str]:
-    """Метка раздела на нужном языке по русскому названию, которое выбрал агент.
+    """Метка раздела на нужном языке по пути страницы или русскому названию.
 
     Страница ищется по названиям прошлого релиза и рабочей копии; метка берется из рабочей копии (current), если она есть.
     """
     if not section:
         return None
-    if section == P.RN_TITLES["rus"]["general"]:
+    if section in ("general", P.RN_TITLES["rus"]["general"]):
         return P.RN_TITLES[lang]["general"]
     sources = [x for x in (current, index) if x]
+    titles = [page_titles(src, lang) for src in sources]
+    for by_path in titles:
+        if section in by_path:
+            return by_path[section]
     page = next((p for src in sources for p, t in page_titles(src, "rus").items() if t == section), None)
-    return next((page_titles(src, lang)[page] for src in sources if page in page_titles(src, lang)), None) if page else None
+    return next((by_path[page] for by_path in titles if page in by_path), None)
 
 
 def rn_title(rn_dir: Path, lang: str, cat: str) -> str:

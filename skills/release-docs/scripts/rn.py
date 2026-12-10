@@ -27,8 +27,6 @@ def main():
     units = load_json(ds.data_dir / "05_units.json")["units"]
     index = load_json(ds.data_dir / "06_docs_index.json")
     known = {u["id"] for u in units}
-    ru_titles = DRAFT.page_titles(index, "rus")
-    general = P.RN_TITLES["rus"]["general"]
     lines, problems = {}, []
     for n, row in enumerate(data.get("lines", []), 1):
         ids = [i for i in row.get("ids", []) if i in known]
@@ -41,8 +39,7 @@ def main():
         if not row.get("en", "").strip() or not row.get("ru", "").strip():
             problems.append(f"строка {n}: нужны en и ru")
             continue
-        title = ru_titles.get(row.get("section", ""), general)
-        section = title if title.startswith("Раздел ") else general
+        section = row.get("section") or "general"
         for uid in ids:
             if uid in lines:
                 problems.append(f"строка {n}: задача {uid} уже есть в другой строке; объедините строки")

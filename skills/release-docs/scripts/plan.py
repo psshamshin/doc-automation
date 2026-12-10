@@ -129,6 +129,8 @@ def report_rows(groups):
             lines.append(f"- `{page['path']}` (`{page['status']}`). {page['reason']}. Источник {page['source']}")
         if group.get("release_note"):
             lines.append(f"- Release note. {group['release_note']['en']}")
+        for item in group.get("questions", []):
+            lines.append(f"- Вопрос для уточнения. {item['question']} Источник {item['source']}")
         lines.append("")
     return "\n".join(lines)
 

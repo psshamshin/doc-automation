@@ -36,6 +36,15 @@ def group_problems(selected, groups, roots, changes=None):
             continue
         if not pages and (not isinstance(group.get("source"), str) or not group["source"].strip()):
             issues.append(f"{label}: для решения без страниц нужен источник")
+        if decision == "skip" and group.get("release_note") is not None:
+            issues.append(f"{label}: для решения skip строка release notes не допускается")
+        questions = group.get("questions", [])
+        if not isinstance(questions, list) or any(
+            not isinstance(item, dict)
+            or any(not isinstance(item.get(key), str) or not item[key].strip() for key in ("question", "source"))
+            for item in questions
+        ):
+            issues.append(f"{label}: для вопросов нужны question и source")
         listed, updated = set(), 0
         for page in pages:
             rel = page.get("path") if isinstance(page, dict) else None

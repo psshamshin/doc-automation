@@ -13,8 +13,50 @@ import plan
 import terms
 sys.path.remove(str(SCRIPTS))
 
+from pipeline.draft import agent_label
+
 
 class ReleaseSkillChecksTest(unittest.TestCase):
+    def test_adjacent_deployment_question_is_logged_without_blocking_a_release(self):
+        with TemporaryDirectory() as directory:
+            ws = Path(directory)
+            (ws / "work").mkdir()
+            (ws / "data").mkdir()
+            (ws / "data/skill_tasks.json").write_text('{"tasks":["APP-1","APP-2"]}')
+            groups = [
+                {"ids": ["APP-1"], "decision": "rn", "reason": "New records filter", "pages": [],
+                 "source": "src/filter.ts:20-26", "release_note": {
+                     "category": "new", "section": "general",
+                     "en": "Added a date filter.", "ru": "Добавлен фильтр по дате.",
+                 }, "questions": [{
+                     "question": "How is the optional service provisioned?",
+                     "source": "deployment/proxy.conf:5-10",
+                 }]},
+                {"ids": ["APP-2"], "decision": "skip", "reason": "Cosmetic dropdown flicker",
+                 "pages": [], "source": "ui/styles.css:3-5"},
+            ]
+            self.assertEqual(plan.validate({"APP-1", "APP-2"}, groups)["issues"], [])
+            plan.publish(ws, ("eng", "rus"), groups, build_notes=lambda: None)
+            self.assertEqual(page_decisions.coverage(ws, {}, {}), {"missing": [], "issues": []})
+            self.assertIn("How is the optional service provisioned?", (ws / "work/log.md").read_text())
+            self.assertEqual([row["ids"] for row in plan.read_json(ws / "work/release-notes.json")["lines"]],
+                             [["APP-1"]])
+            groups[1]["release_note"] = groups[0]["release_note"]
+            self.assertTrue(any("skip" in issue for issue in plan.validate({"APP-1", "APP-2"}, groups)["issues"]))
+            groups[0]["questions"] = [{"question": "Source missing"}]
+            self.assertTrue(any("question и source" in issue
+                                for issue in plan.validate({"APP-1", "APP-2"}, groups)["issues"]))
+
+    def test_release_note_section_uses_the_bilingual_title_of_a_new_page(self):
+        path = "admin-manual/120_Audit_log.md"
+        current = {
+            lang: {"files": [{"path": path, "headings": [{"level": 1, "text": title}]}]}
+            for lang, title in (("eng", "Audit log"), ("rus", "Аудит-лог"))
+        }
+        self.assertEqual(agent_label(path, {}, "rus", current), "Аудит-лог")
+        self.assertEqual(agent_label(path, {}, "eng", current), "Audit log")
+        self.assertEqual(agent_label("Аудит-лог", {}, "eng", current), "Audit log")
+
     def test_group_records_survive_retries_and_publish_combined_pages_once(self):
         with TemporaryDirectory() as directory:
             ws = Path(directory)
