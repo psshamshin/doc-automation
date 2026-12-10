@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -8,11 +9,64 @@ import unittest
 SCRIPTS = Path(__file__).resolve().parents[1] / "skills/release-docs/scripts"
 sys.path.insert(0, str(SCRIPTS))
 import page_decisions
+import plan
 import terms
 sys.path.remove(str(SCRIPTS))
 
 
 class ReleaseSkillChecksTest(unittest.TestCase):
+    def test_group_records_survive_retries_and_publish_combined_pages_once(self):
+        with TemporaryDirectory() as directory:
+            ws = Path(directory)
+            (ws / "data").mkdir()
+            (ws / "data/skill_tasks.json").write_text('{"tasks":["APP-1","APP-2"]}')
+            planned_page = "guide/usage.md"
+            submission = ws / "input.json"
+
+            def submit(ids, label):
+                row = {
+                    "ids": ids, "decision": "doc", "reason": label,
+                    "pages": [{"path": planned_page, "status": "updated", "reason": label,
+                               "source": "src/usage.ts:2-4", "proposal": label}],
+                    "release_note": {"category": "change", "section": planned_page, "en": label, "ru": label},
+                }
+                submission.write_text(json.dumps(row))
+                plan.record(ws, submission)
+
+            submit(["APP-1"], "Step one")
+            submit(["APP-1"], "Step one")
+            with self.assertRaisesRegex(ValueError, "уже сохранена"):
+                submit(["APP-1"], "Overwritten")
+            with self.assertRaisesRegex(ValueError, "другая группа"):
+                submit(["APP-1", "APP-2"], "Conflicting group")
+            self.assertEqual(plan.collect(ws)[1]["missing"], ["APP-2"])
+            submit(["APP-2"], "Step two")
+            groups, status = plan.collect(ws)
+            self.assertFalse(status["issues"])
+            self.assertEqual([p["proposal"] for p in plan.by_page(groups)[planned_page]], ["Step one", "Step two"])
+
+            rendered = []
+            for lang in ("eng", "rus"):
+                rendered.append(ws / f"result/MD_{lang}/docs" / planned_page)
+            english = ws / "work/page-drafts/MD_eng/docs" / planned_page
+            english.parent.mkdir(parents=True)
+            english.write_text("# Steps\n\nStep one and step two.\n")
+            with self.assertRaisesRegex(ValueError, "Не все черновики"):
+                plan.publish(ws, ("eng", "rus"), groups, build_notes=lambda: None)
+            self.assertFalse(rendered[0].exists())
+            russian = ws / "work/page-drafts/MD_rus/docs" / planned_page
+            russian.parent.mkdir(parents=True)
+            russian.write_text("# Шаги\n\nПервый и второй шаг.\n")
+            plan.publish(ws, ("eng", "rus"), groups, build_notes=lambda: None)
+            self.assertEqual([path.read_text() for path in rendered], [english.read_text(), russian.read_text()])
+            for path in rendered:
+                os.utime(path, (123456, 123456))
+            plan.publish(ws, ("eng", "rus"), groups, build_notes=lambda: None)
+            self.assertEqual([path.stat().st_mtime for path in rendered], [123456, 123456])
+            self.assertEqual([x["ids"] for x in plan.read_json(ws / "work/release-notes.json")["lines"]],
+                             [["APP-1"], ["APP-2"]])
+            self.assertIn("src/usage.ts:2-4", (ws / "work/log.md").read_text())
+
     def test_locale_files_pair_by_key_and_module(self):
         rows = [
             {"file": "app/translations/en/archive.ts", "locale": "en", "key": "title", "value": "Archive"},

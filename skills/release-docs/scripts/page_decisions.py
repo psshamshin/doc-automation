@@ -12,6 +12,10 @@ def problems(ws, roots, changes):
     except (OSError, ValueError) as error:
         return [f"work/page-decisions.json: {error}"]
     groups = data.get("groups") if isinstance(data, dict) else None
+    return group_problems(selected, groups, roots, changes)
+
+
+def group_problems(selected, groups, roots, changes=None):
     if not isinstance(groups, list):
         return ["work/page-decisions.json: нужен список groups"]
     issues, seen = [], set()
@@ -48,11 +52,14 @@ def problems(ws, roots, changes):
                 continue
             if status == "updated":
                 updated += 1
-                if not all((root / rel).is_file() and rel in changes.get(lang, {}) for lang, root in roots.items()):
+                if changes is not None and not all(
+                    (root / rel).is_file() and rel in changes.get(lang, {}) for lang, root in roots.items()
+                ):
                     issues.append(f"{label} {rel}: правка не найдена во всех языках")
             elif status == "open":
-                issues.append(f"{label} {rel}: решение осталось открытым")
-            elif not any((root / rel).is_file() for root in roots.values()):
+                if changes is not None:
+                    issues.append(f"{label} {rel}: решение осталось открытым")
+            elif changes is not None and not any((root / rel).is_file() for root in roots.values()):
                 issues.append(f"{label} {rel}: страница не найдена")
         if decision == "doc" and not updated:
             issues.append(f"{label}: решение doc требует хотя бы одной страницы со статусом updated")

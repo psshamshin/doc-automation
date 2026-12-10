@@ -326,6 +326,7 @@ def prepare(dataset: Optional[str], ws: Path, only: Optional[List[str]] = None, 
     prepare_doc_map(ds, work, store)
     save_json(ds.data_dir / "skill_run.json", {"source": str(src_root), "tasks": only or []})
     (work / "review").mkdir(parents=True, exist_ok=True)
+    (work / "decisions").mkdir(exist_ok=True)
 
     install(ws, ds)
     log(f"рабочая папка: {ws} (задач {len(tasks)}, отброшено правилами {len(skipped)})")
@@ -470,9 +471,14 @@ class Runner:
         current = REV.state(self.ws, kind)
         for n in range(current["round"] + 1, current["round"] + self.max_rounds + 1):
             if current["pending"]:
+                planned_docs = kind == "docs" and (self.ws / "work/decisions").is_dir()
+                instructions = ("Правь записи групп через plan.py record --replace и черновики в work/page-drafts. "
+                                "Журнал и release notes пересоберет оркестратор." if planned_docs
+                                else f"Журнал проверки ведет рецензент. Затем запусти {check}.")
                 self.session(f"fix-v2-{kind}-{n-1}",
-                             f"Исправь открытые замечания из {relative}/round-{n-1}.md по источникам. "
-                             f"Журнал проверки ведет рецензент. Затем запусти {check}.")
+                             f"Исправь открытые замечания из {relative}/round-{n-1}.md по источникам. {instructions}")
+                if planned_docs:
+                    self.publish_planned_docs()
             self.session(f"review-v2-{kind}-{n}",
                          f"Раунд {n} по {rules}. Следуй формату skills/release-docs/references/review-rounds.md. "
                          f"Открытые замечания из всех раундов в {relative}/pending.json, если файл существует. "
@@ -501,6 +507,9 @@ class Runner:
 
     def complete_docs(self) -> None:
         """Дорабатывает все пропуски отдельными порциями, выход с ошибкой при остановке прогресса."""
+        if (self.ws / "work/decisions").is_dir():
+            self.complete_planned_docs()
+            return
         self.session("docs", PROMPTS["docs"])
         index = sum(key.startswith("docs-repair-") for key in self.state["done"])
         report = self.coverage()
@@ -521,6 +530,73 @@ class Runner:
             if (len(report["missing"]), len(report["issues"])) >= progress:
                 raise DatasetError("прогон не завершен: проверка покрытия не продвинулась. "
                                    "Открытые задачи и причины в work/checks.md и work/coverage.json")
+
+    def planned(self, command: str) -> Dict[str, Any]:
+        script = SKILLS_DIR / MAIN_SKILL / "scripts/plan.py"
+        status_path = self.ws / "work/plan-status.json"
+        status_path.unlink(missing_ok=True)
+        result = subprocess.run([sys.executable, str(script), command], cwd=self.ws, capture_output=True, text=True)
+        if status_path.is_file() and (result.returncode == 0 or command == "collect"):
+            status = load_json(status_path)
+            if result.returncode == int(bool(status["issues"])):
+                return status
+        raise DatasetError(f"план правок ({command}): {result.stderr.strip() or result.stdout.strip()}")
+
+    def complete_planned_docs(self) -> None:
+        self.session("docs-plan", "Выполни этап разбора задач по skills/release-docs/SKILL.md. "
+                     "Сохраняй решения через plan.py record. Рабочие руководства будут собраны позже.")
+        status = self.planned("collect")
+        index = sum(stage.startswith("docs-plan-repair-") for stage in self.state["done"])
+        while status["issues"]:
+            progress = (len(status["missing"]), len(status["issues"]))
+            missing = status["missing"]
+            for start in range(0, max(1, len(missing)), 8):
+                ids = missing[start:start + 8]
+                index += 1
+                self.session(f"docs-plan-repair-{index}",
+                             f"Разбери задачи {', '.join(ids) or 'с ошибками из work/plan-status.json'}. "
+                             "Используй навык release-docs и plan.py record для сохранения решений. "
+                             "Правки страниц начнутся после заполнения плана.")
+            status = self.planned("collect")
+            if (len(status["missing"]), len(status["issues"])) >= progress:
+                raise DatasetError("разбор задач остановился. Открытые задачи и ошибки в work/plan-status.json")
+
+        self.session("docs-assemble", "Выполни сборку страниц по work/page-plan.json и разделам 4–5 "
+                     "skills/release-docs/SKILL.md. Сохрани черновики EN и RU в work/page-drafts/ и напиши work/report.md.")
+        self.publish_planned_docs()
+        report = self.coverage()
+        index = sum(stage.startswith("docs-assembly-repair-") for stage in self.state["done"])
+        while report["issues"]:
+            index += 1
+            self.state["docs_review_required"] = True
+            self._save()
+            self.session(f"docs-assembly-repair-{index}",
+                         "Исправь конкретные пункты work/coverage.json через записи групп и черновики страниц "
+                         "по skills/release-docs/SKILL.md. Уточни work/report.md.")
+            self.publish_planned_docs()
+            updated = self.coverage()
+            if len(updated["issues"]) >= len(report["issues"]):
+                raise DatasetError("проверка результата не продвинулась. Открытые вопросы в work/coverage.json")
+            report = updated
+
+    def publish_planned_docs(self) -> None:
+        status_path = self.ws / "work/draft-status.json"
+        index = sum(stage.startswith("docs-draft-repair-") for stage in self.state["done"])
+        previous = None
+        while True:
+            status_path.unlink(missing_ok=True)
+            try:
+                self.planned("publish")
+                return
+            except DatasetError:
+                missing = load_json(status_path)["missing"] if status_path.is_file() else []
+                if not missing or (previous is not None and len(missing) >= previous):
+                    raise
+            previous = len(missing)
+            index += 1
+            self.session(f"docs-draft-repair-{index}",
+                         "Дособери черновики из work/draft-status.json по work/page-plan.json. "
+                         "Сохрани предыдущие готовые черновики и уточни отчет.")
 
     def run(self) -> None:
         work = self.ws / "work"

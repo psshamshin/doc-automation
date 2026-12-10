@@ -212,7 +212,9 @@ def write_release_notes(ds, units: List[Dict[str, Any]], decisions: Dict[str, st
                     L += [f"- **[{label}]**:", ""] + [f"    - {x}" for x in items] + [""]
         if prev and "\\clearpage" in prev:
             L += ["", "\\clearpage", ""]
-        save_text(target, "\n".join(L).rstrip("\n") + "\n")
+        text = "\n".join(L).rstrip("\n") + "\n"
+        if read_text(target) != text:
+            save_text(target, text)
         pages = root / ".pages"
         ptxt = read_text(pages)
         if ptxt is not None and target.name not in ptxt and v["previous_release_notes_file"]:
